@@ -19,6 +19,8 @@
 #                               is not told - it has to find the robot itself
 #   --battery=PCT               simulated battery charge at start (default 100); below
 #                               100 the dock charger runs 60x faster so a charge fits a demo
+#   --fresh-queue               don't restore or save the job queue (evaluation tools:
+#                               every run starts empty; the saved demo queue is untouched)
 # Each component runs in its own process group so stop_demo.sh can kill the
 # whole tree. Logs: /tmp/masonassist_demo/*.log
 set -u
@@ -30,7 +32,7 @@ running() {
     ps -eo pid=,args= | grep -E "$PATTERN" | grep -v -E "grep|stop_demo|start_demo"
 }
 
-RESTART=false; HEADLESS=false; ODOMETRY=drift; LOCALIZATION=amcl; WORKERS=true; PAYLOAD=0; SITE=map; START=0,0,0; BATTERY=100
+RESTART=false; HEADLESS=false; ODOMETRY=drift; LOCALIZATION=amcl; WORKERS=true; PAYLOAD=0; SITE=map; START=0,0,0; BATTERY=100; QUEUE_ARGS=()
 for arg in "$@"; do
     case "$arg" in
         --restart) RESTART=true ;;
@@ -38,6 +40,7 @@ for arg in "$@"; do
         --odometry=perfect|--odometry=drift) ODOMETRY=${arg#*=} ;;
         --localization=none|--localization=slam|--localization=amcl) LOCALIZATION=${arg#*=} ;;
         --no-workers) WORKERS=false ;;
+        --fresh-queue) QUEUE_ARGS=(-p "queue_file:=''") ;;
         --site=layout|--site=map) SITE=${arg#*=} ;;
         --start=*) START=${arg#*=}
                    [[ $START =~ ^-?[0-9.]+,-?[0-9.]+,-?[0-9.]+$ ]] || { echo "bad --start: $START (x,y,yaw)"; exit 2; } ;;
@@ -109,7 +112,7 @@ fi
 
 echo "[3/3] Mission server + dashboard..."
 launch mission_server python3 src/masonassist_description/scripts/mission_server.py \
-    --ros-args -p pose_topic:=/robot_pose -p odometry:=$ODOMETRY -p localization:=$LOCALIZATION -p payload_kg:=$PAYLOAD_F -p charge_speedup:=$SPEEDUP.0
+    --ros-args -p pose_topic:=/robot_pose -p odometry:=$ODOMETRY -p localization:=$LOCALIZATION -p payload_kg:=$PAYLOAD_F -p charge_speedup:=$SPEEDUP.0 "${QUEUE_ARGS[@]}"
 for i in $(seq 1 30); do
     curl -s -m 2 -o /dev/null -w '%{http_code}' localhost:8080/api/state 2>/dev/null | grep -q 200 && break
     sleep 1

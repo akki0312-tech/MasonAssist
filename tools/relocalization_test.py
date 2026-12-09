@@ -81,7 +81,7 @@ class Probe:
 
 
 def restart(start=None):
-    args = [os.path.join(WS, 'start_demo.sh'), '--restart', '--headless']
+    args = [os.path.join(WS, 'start_demo.sh'), '--restart', '--headless', '--fresh-queue']
     if start:
         args.append('--start=' + ','.join(f'{v:g}' for v in start))
     r = subprocess.run(args, capture_output=True, text=True, timeout=300)

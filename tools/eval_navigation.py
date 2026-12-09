@@ -208,7 +208,7 @@ class Recorder:
 
 
 def restart(gui, odometry, localization, payload, site):
-    args = [os.path.join(WS, 'start_demo.sh'), '--restart', f'--odometry={odometry}',
+    args = [os.path.join(WS, 'start_demo.sh'), '--restart', '--fresh-queue', f'--odometry={odometry}',
             f'--localization={localization}', f'--payload={payload:g}', f'--site={site}'] + \
         ([] if gui else ['--headless'])
     r = subprocess.run(args, capture_output=True, text=True, timeout=300)

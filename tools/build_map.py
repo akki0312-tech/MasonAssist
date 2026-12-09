@@ -124,7 +124,7 @@ def main():
     args = ap.parse_args()
 
     print('Starting the stack: drifting odometry + slam_toolbox, no workers...', flush=True)
-    r = subprocess.run([os.path.join(WS, 'start_demo.sh'), '--restart', '--headless', '--odometry=drift',
+    r = subprocess.run([os.path.join(WS, 'start_demo.sh'), '--restart', '--headless', '--fresh-queue', '--odometry=drift',
                         '--localization=slam', '--no-workers'], capture_output=True, text=True, timeout=300)
     if r.returncode != 0:
         sys.exit('start failed:\n' + r.stdout + r.stderr)
