@@ -17,18 +17,20 @@
 #   --payload=KG                a loaded pallet of KG kg fixed on the deck (default 0)
 #   --start=X,Y,YAW             spawn the robot there instead of the dock; localisation
 #                               is not told - it has to find the robot itself
+#   --battery=PCT               simulated battery charge at start (default 100); below
+#                               100 the dock charger runs 60x faster so a charge fits a demo
 # Each component runs in its own process group so stop_demo.sh can kill the
 # whole tree. Logs: /tmp/masonassist_demo/*.log
 set -u
 WS="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 RUN_DIR=/tmp/masonassist_demo
-PATTERN='gz sim|vfh_plus_node\.py|safety_supervisor\.py|odom_drift\.py|map_pose_publisher\.py|localization_monitor\.py|async_slam_toolbox_node|nav2_map_server/map_server|nav2_amcl/amcl|nav2_lifecycle_manager/lifecycle_manager|tf2_ros/static_transform_publisher|mission_server\.py|worker_mover\.py|scan_frame_fix\.py|odom_to_tf_broadcaster\.py|robot_state_publisher|joint_state_publisher|ros_gz_bridge/parameter_bridge|ros2 launch masonassist_description'
+PATTERN='gz sim|vfh_plus_node\.py|safety_supervisor\.py|odom_drift\.py|map_pose_publisher\.py|localization_monitor\.py|battery_sim\.py|async_slam_toolbox_node|nav2_map_server/map_server|nav2_amcl/amcl|nav2_lifecycle_manager/lifecycle_manager|tf2_ros/static_transform_publisher|mission_server\.py|worker_mover\.py|scan_frame_fix\.py|odom_to_tf_broadcaster\.py|robot_state_publisher|joint_state_publisher|ros_gz_bridge/parameter_bridge|ros2 launch masonassist_description'
 
 running() {
     ps -eo pid=,args= | grep -E "$PATTERN" | grep -v -E "grep|stop_demo|start_demo"
 }
 
-RESTART=false; HEADLESS=false; ODOMETRY=drift; LOCALIZATION=amcl; WORKERS=true; PAYLOAD=0; SITE=map; START=0,0,0
+RESTART=false; HEADLESS=false; ODOMETRY=drift; LOCALIZATION=amcl; WORKERS=true; PAYLOAD=0; SITE=map; START=0,0,0; BATTERY=100
 for arg in "$@"; do
     case "$arg" in
         --restart) RESTART=true ;;
@@ -39,6 +41,9 @@ for arg in "$@"; do
         --site=layout|--site=map) SITE=${arg#*=} ;;
         --start=*) START=${arg#*=}
                    [[ $START =~ ^-?[0-9.]+,-?[0-9.]+,-?[0-9.]+$ ]] || { echo "bad --start: $START (x,y,yaw)"; exit 2; } ;;
+        --battery=*) BATTERY=${arg#*=}
+                     [[ $BATTERY =~ ^[0-9]+([.][0-9]+)?$ ]] && awk "BEGIN{exit !($BATTERY <= 100)}" \
+                         || { echo "bad --battery: $BATTERY (0-100)"; exit 2; } ;;
         --payload=*) PAYLOAD=${arg#*=}
                      [[ $PAYLOAD =~ ^[0-9]+([.][0-9]+)?$ ]] || { echo "bad --payload: $PAYLOAD"; exit 2; } ;;
         *) echo "unknown option: $arg"; exit 2 ;;
@@ -65,6 +70,7 @@ set -u
 cd "$WS"
 export MASONASSIST_SITE_SOURCE=$SITE   # site_model.py: where known obstacles come from
 PAYLOAD_F=$(awk "BEGIN { printf \"%.2f\", $PAYLOAD }")   # ROS double parameter
+SPEEDUP=$(awk "BEGIN { print ($BATTERY < 100) ? 60 : 1 }")   # demo: a charge in ~1 min, not an hour
 
 launch() {  # launch <name> <command...>
     local name=$1; shift
@@ -83,6 +89,7 @@ echo "[1/3] Gazebo + robot + VFH+ navigation..."
 launch sim ros2 launch masonassist_description gazebo.launch.py \
     world_file:=construction_site.world enable_vfh_plus:=true headless:=$HEADLESS \
     odometry:=$ODOMETRY localization:=$LOCALIZATION payload_kg:=$PAYLOAD site:=$SITE \
+    battery_pct:=$BATTERY charge_speedup:=$SPEEDUP \
     x:=${START%%,*} y:=$(echo $START | cut -d, -f2) yaw:=${START##*,}
 for i in $(seq 1 90); do
     grep -q "Entity creation successful" "$RUN_DIR/sim.log" 2>/dev/null && break
@@ -102,7 +109,7 @@ fi
 
 echo "[3/3] Mission server + dashboard..."
 launch mission_server python3 src/masonassist_description/scripts/mission_server.py \
-    --ros-args -p pose_topic:=/robot_pose -p odometry:=$ODOMETRY -p localization:=$LOCALIZATION -p payload_kg:=$PAYLOAD_F
+    --ros-args -p pose_topic:=/robot_pose -p odometry:=$ODOMETRY -p localization:=$LOCALIZATION -p payload_kg:=$PAYLOAD_F -p charge_speedup:=$SPEEDUP.0
 for i in $(seq 1 30); do
     curl -s -m 2 -o /dev/null -w '%{http_code}' localhost:8080/api/state 2>/dev/null | grep -q 200 && break
     sleep 1
@@ -119,6 +126,7 @@ COMPONENTS="gazebo-server:^gz sim server|^gz sim -r -s
 vfh_plus_node:vfh_plus_node\.py
 safety_supervisor:safety_supervisor\.py
 odom_drift:odom_drift\.py
+battery_sim:battery_sim\.py
 map_pose_publisher:map_pose_publisher\.py
 robot_state_publisher:robot_state_publisher
 joint_state_publisher:joint_state_publisher
@@ -167,9 +175,9 @@ print(' '.join(gone))" 2>&1)
 [ -z "$DATA" ] || fail "No data from: $DATA - see $RUN_DIR/*.log"
 
 if $HEADLESS; then
-    echo "Running: all $N components (headless, no Gazebo GUI, odometry=$ODOMETRY, localization=$LOCALIZATION, payload=${PAYLOAD} kg, site=$SITE); odometry, LiDAR, IMU, supervisor and navigation status flowing"
+    echo "Running: all $N components (headless, no Gazebo GUI, odometry=$ODOMETRY, localization=$LOCALIZATION, payload=${PAYLOAD} kg, battery=${BATTERY} %, site=$SITE); odometry, LiDAR, IMU, supervisor and navigation status flowing"
 else
-    echo "Running: all $N components incl. Gazebo GUI (odometry=$ODOMETRY, localization=$LOCALIZATION, payload=${PAYLOAD} kg, site=$SITE); odometry, LiDAR, IMU, supervisor and navigation status flowing"
+    echo "Running: all $N components incl. Gazebo GUI (odometry=$ODOMETRY, localization=$LOCALIZATION, payload=${PAYLOAD} kg, battery=${BATTERY} %, site=$SITE); odometry, LiDAR, IMU, supervisor and navigation status flowing"
 fi
 echo "Dashboard: http://localhost:8080"
 echo "Stop with: ./stop_demo.sh"

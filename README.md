@@ -17,7 +17,8 @@ This is a **simulation project**. Nothing here has run on physical hardware.
 | Safety | an independent supervisor has the final say on every command. Every check was triggered live; a frozen navigation node, LiDAR relay, mission server or supervisor each stops the robot. An IMU tilt guard stops a loaded robot climbing or standing on slopes beyond its limit | [Safety supervisor](#safety-supervisor), [verification log](docs/VERIFICATION.md#safety), [tilt guard](docs/terrain/supervisor_guard.md) |
 | Payload & terrain | 0–25 kg: no effect on slopes up to 30° concrete / 20° gravel and clay. 50 kg tips on 30–35°. The tilt guard catches being on such a slope; **no-go zones** marked on the site stop the loaded robot 0.18 m before the crest, so it no longer tips | [Payload & terrain](#payload--terrain-simulation) |
 | Hardware-ready | robot and site described in two config files; the robot plans on its SLAM map (7/7 runs, same as the authored layout) | [Planning on the SLAM map](#planning-on-the-slam-map), [Running on a real robot](#running-on-a-real-robot) |
-| Tests | 254 unit tests; reproducible evaluation tools for navigation, mapping and terrain | [Tests](#tests) |
+| Battery | jobs start only if the battery is predicted to finish them above a 20 % reserve; otherwise the robot docks and charges to 80 % first. Below 10 % mid-trip it abandons the trip and docks. Both checked live | [Battery & charging](#battery--charging) |
+| Tests | 262 unit tests; reproducible evaluation tools for navigation, mapping and terrain | [Tests](#tests) |
 
 Every result comes from tools in this repository and can be re-run (`tools/`). The raw data is in `docs/`.
 
@@ -35,6 +36,7 @@ Every result comes from tools in this repository and can be re-run (`tools/`). T
 - **Independent safety supervisor** — a separate node has the final say on every velocity command. It stops the robot if navigation, the LiDAR, odometry, the IMU or the operator link goes silent, latches the e-stop, clamps speed, blocks driving into anything at the body, and keeps a loaded robot within a payload-dependent tilt limit. Below it, the tracks stop by themselves if commands stop arriving.
 - **Recovery and failure handling** — escape and rotate-in-place recovery. If a leg makes no progress for 45 s it's re-planned, and after 2 re-plans the mission fails cleanly with a reason.
 - **Operator controls** — pause, resume, cancel, emergency stop. Clearing an e-stop leaves the robot *paused*: it never starts moving again on its own.
+- **Battery & auto-charging** — a simulated battery drains with time, distance and payload. Before each job the dispatcher plans its legs and predicts the energy; a job that would end below the reserve waits while the robot charges at the dock. A critically low battery ends the current trip and sends the robot to the dock.
 - **Payload & terrain tested** — 0–50 kg loads on concrete, gravel and clay ramps up to 35°, in simulation. The drive has realistic acceleration limits.
 - **Live dashboard** — map with the site layout, live LiDAR, trajectory, planned route, stations and the robot's true vs estimated pose; mission, safety, localisation, queue and history panels. Click the map to send the robot somewhere.
 - **A living site** — two construction workers patrol their lanes and cross the robot's area. The site has material storage (bricks, blocks, cement, pipes, timber, sand), a partly built building with delivered pallets inside, scaffolding, a site office, toilets, a concrete mixer, a water tank, a generator with fuel drums, a waste skip, a formwork stack beside the brick route, traffic cones around a work zone, and loading-bay markings at each station.
@@ -82,6 +84,7 @@ The defaults are drifting odometry with AMCL localisation on the saved map, and 
 ./start_demo.sh --localization=none                      # drifting odometry, no localisation (it gets lost)
 ./start_demo.sh --site=layout                            # plan on the authored obstacle list instead of the SLAM map
 ./start_demo.sh --start=-5.5,-1,0                        # spawn away from the dock; localisation is not told
+./start_demo.sh --battery=20                             # start at 20 % charge (charger runs 60x faster for the demo)
 ```
 
 `start_demo.sh` refuses to start if a stack is already running, to avoid two controllers fighting over `/cmd_vel`. After startup it waits 5 s, then checks that every component is still running and that odometry, LiDAR, IMU, supervisor and navigation status are all flowing. If anything is missing, it names it, stops the partly started stack and exits with an error. Logs go to `/tmp/masonassist_demo/`.
@@ -205,6 +208,7 @@ Click anywhere on the map to send the robot there. Points outside the site or in
 - **Safety** — `CLEAR`, `SLOW (distance)`, `STOP - yielding (distance)`, and how many unmapped returns are visible.
 - **Safety supervisor** — `OK`, or why it's holding the robot (e-stop, hold, cancelled, stale LiDAR/odometry/IMU, operator link lost, obstacle at body, tilt limit), whether speed is being clamped, and the current tilt against its limit. Shows `not running` if its status stops arriving.
 - **Robot pose** — the pose estimate, plus a **Localisation** line: mode, odometry type, and the live error against the simulator's truth.
+- **Battery** — charge, charging / discharging / full and voltage. While the next job waits for a charge, the queue banner says why.
 - **Velocity** — what navigation asked for (`/cmd_vel_nav`) next to what was sent to the robot (`/cmd_vel`).
 - **Transport Missions** —
   - `+ Queue …` buttons for the two fixed jobs.
@@ -351,6 +355,27 @@ python3 tools/terrain_test.py                                   # full matrix, ~
 python3 tools/terrain_test.py --payloads 0 --lanes concrete_10  # quick check
 ```
 
+### Battery & charging
+
+The simulated battery (`battery_sim`, simulation only) publishes the standard `sensor_msgs/BatteryState` on `/battery_state`; on a real robot the BMS driver publishes it instead. The energy model in `config/robot.yaml` (`battery:`) is assumed, not measured:
+- **Pack:** 960 Wh (24 V, 40 Ah); 480 W dock charger; charging when the robot stands within 0.35 m of the dock.
+- **Draw:** 40 W idle (computer, LiDAR, IMU), plus 0.07 Wh per metre driven and 0.0007 Wh per metre per kg of payload.
+
+**Policy** (`battery_core.py`, in `mission_server`):
+- **Before each job:** every leg is planned from the robot's position, and the energy predicted from route length, load/unload stops and the payload on loaded legs. If the battery would end the job below **20 %**, the job waits; the robot drives to the dock and charges to **80 %**, then the job starts on its own. A job that would need more than a charge gives fails with the reason.
+- **During any trip:** below **10 %**, the trip is abandoned and the robot docks. An abandoned job pauses the queue, like any aborted job.
+- **No `/battery_state`:** the policy is off and jobs run as before.
+
+**Live checks** (`--battery`, charger sped up 60× so a charge takes about a minute):
+
+| Test | Result |
+|---|---|
+| Start away from the dock at 20.3 %, queue a bricks job | job held ("would end at 19.9 %"); drove to the dock, charged 20 → 80 % in 75 s, then ran the job to completion. Predicted 0.42 % for the job, used 0.4 % |
+| Start away from the dock at 10.05 %, send a far map goal | crossed 10 % on the way: trip abandoned, robot drove back to the dock and charged to full |
+| Default start (100 %) | no hold; the regular demo is unchanged |
+
+A bricks job uses under half a percent, so a full charge runs for hours; the low starting charges above are how the policy is exercised in a short demo.
+
 ### Planning on the SLAM map
 
 By default the robot works from the **SLAM map**, not from a hand-written obstacle list. That's the path a real robot takes on a site it has only mapped.
@@ -379,7 +404,8 @@ The logic doesn't change: navigation, safety supervisor, missions, dashboard, SL
 - **`config/robot.yaml`:**
   - body size, LiDAR mount and min range, and the bearings where the robot's own body blocks the LiDAR;
   - navigation radius and safety margin;
-  - speed limits, collision-guard margin and tilt limits.
+  - speed limits, collision-guard margin and tilt limits;
+  - battery capacity, draw and charging thresholds.
   
   Copy it, measure the real robot, and set `MASONASSIST_ROBOT_CONFIG=/path/robot.yaml`.
 - **`config/site.yaml`:**
@@ -398,6 +424,7 @@ The logic doesn't change: navigation, safety supervisor, missions, dashboard, SL
 | `OdometryPublisher` → `odom_drift` | Track-encoder odometry publishing `/odom` and TF `odom→base_footprint`, ideally fused with the IMU (e.g. `robot_localization`) |
 | Gazebo LiDAR + `scan_frame_fix` | The LiDAR's ROS driver, publishing `/scan` in `laser_frame` |
 | Gazebo IMU | IMU driver → `/imu` |
+| `battery_sim` | The BMS driver, publishing `sensor_msgs/BatteryState` on `/battery_state`, and a real dock charger with contacts |
 | Software e-stop | A hardware e-stop circuit that cuts motor power. The software one stays as a second layer |
 | `worker_mover`, `/ground_truth/odom`, `set_pose` | Not used |
 | `start_demo.sh` + `gazebo.launch.py` | A `robot.launch.py` with the same nodes, `use_sim_time:=false`, and the URDF of the real robot |
@@ -412,7 +439,7 @@ All endpoints are on `http://localhost:8080`.
 
 | Method | Path | Body | Notes |
 |---|---|---|---|
-| GET | `/api/state` | | pose estimate (`odom`) and true pose (`truth`), scan, commanded velocities (`cmd_vel_nav`, `cmd_vel`), supervisor, safety, localisation mode, goal, mission, queue, live map |
+| GET | `/api/state` | | pose estimate (`odom`) and true pose (`truth`), scan, commanded velocities (`cmd_vel_nav`, `cmd_vel`), supervisor, safety, localisation mode and health, battery (`battery`, `charging_hold`), goal, mission, queue, live map |
 | GET | `/api/layout` | | known obstacle boxes |
 | GET | `/api/stations` | | stations and predefined missions |
 | POST | `/api/queue` | `{"action":"add","mission":"bricks_to_building"}` | also `remove` (`id`), `clear`, `pause`, `resume`; 400 on bad input |
@@ -446,6 +473,7 @@ curl -X POST localhost:8080/api/queue -H 'Content-Type: application/json' \
 | `/mission_cmd` | `std_msgs/String` | `pause`, `resume`, `cancel`, `estop`, `clear_estop` (read by `vfh_plus_node` and `safety_supervisor`) |
 | `/mission_status` | `std_msgs/String` | `vfh_plus_node` → `mission_server` |
 | `/safety_status` | `std_msgs/String` (JSON) | `vfh_plus_node` → `mission_server` |
+| `/battery_state` | `sensor_msgs/BatteryState` | `battery_sim` (or a real BMS driver) → `mission_server` (1 Hz) |
 | `/world/masonassist_world/set_pose` | `ros_gz_interfaces/SetEntityPose` | `worker_mover` → Gazebo |
 
 ---
@@ -457,7 +485,7 @@ source /opt/ros/jazzy/setup.bash && source install/setup.bash
 python3 -m pytest src/masonassist_description/test/
 ```
 
-254 tests covering:
+262 tests covering:
 - the VFH+ core and node, and LiDAR self-occlusion handling;
 - safety zones and the safety supervisor, including the tilt guard and no-go zones;
 - the A\* planner, the live obstacle map, the mission sequencer and the job queue;
@@ -465,6 +493,7 @@ python3 -m pytest src/masonassist_description/test/
 - world-vs-obstacle-registry consistency;
 - drifting odometry and pose composition (including a teleport that odometry must not see);
 - the localisation monitor, and the supervisor allowing rotation only while lost;
+- the battery model and the charging policy;
 - the evaluation metrics, the payload model and the terrain world;
 - controller selection.
 
@@ -482,6 +511,7 @@ python3 -m pytest src/masonassist_description/test/
 - **The emergency stop is software** — the supervisor sends zero velocity, but on a real robot the e-stop must also cut motor power in hardware. If the supervisor itself hangs, the track controllers' 0.5 s command timeout stops the robot (measured: stopped in 0.62 s, moved 0.12 m). A real robot needs the same timeout in its motor controllers.
 - **The collision guard is a last resort** — it only checks a straight lane the width of the body in the direction of travel, ignores the two self-occlusion bands, and has a 0.15 m margin sized for 0.25 m/s.
 - **Workers are teleported**, not physics-driven, so they can't be pushed by the robot.
+- **The battery model is assumed** — capacity, draw and charger power are plausible values, not measurements, and turning costs no more than driving straight (skid-steer turning really costs a lot). The job estimate assumes 0.15 m/s average speed. Battery and charging are simulated: the dock has no physical contacts, and nothing stops the robot at 0 % except the 10 % return rule.
 - **Queue and history are in memory**, and reset when the mission server restarts.
 - **Gazebo's 3D window is CPU-heavy** with software rendering; use `--headless` on slow machines.
 
@@ -507,7 +537,7 @@ src/masonassist_description/
   worlds/construction_site.world        construction site: stations, materials, building, facilities, workers
   worlds/terrain_test.world             ramp lanes (slope x surface) and a side slope
   maps/construction_site.{yaml,pgm}     SLAM map of the site (AMCL localises on it)
-  config/robot.yaml                     robot parameters (body, LiDAR, speeds, tilt limits)
+  config/robot.yaml                     robot parameters (body, LiDAR, speeds, tilt limits, battery)
   config/site.yaml                      site: obstacle source (SLAM map / layout), keep-outs, no-go zones, stations, missions
   config/terrain_site.yaml              no-go zones for the terrain test world (generated)
   config/amcl.yaml, slam_mapping.yaml   localisation and mapping parameters
@@ -526,6 +556,7 @@ src/masonassist_description/
     worker_mover.py                     moves the construction workers; site obstacle registry
     odom_drift_core.py / odom_drift.py  drifting track odometry from the true pose (ROS-free core + node)
     map_pose_publisher.py               /robot_pose = map->odom (AMCL) + /odom
+    battery_core.py / battery_sim.py    battery model + charging policy (ROS-free) / simulated battery node
     localization_monitor_core.py / localization_monitor.py
                                         lost-robot detection (scan vs map) + global relocalisation (ROS-free core + node)
     robot_config.py                     loads config/robot.yaml (ROS-free)

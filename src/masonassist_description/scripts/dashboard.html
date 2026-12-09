@@ -71,6 +71,8 @@
   .custom-job { border-top:1px solid #3a4252; margin-top:6px; padding-top:6px; }
   .custom-job select { background:#1c2230; color:#fff; border:1px solid #3a4252; border-radius:4px;
                        padding:2px 4px; font-size:12px; max-width:55%; }
+  .batt { height:8px; background:#2a2f3a; border-radius:4px; overflow:hidden; margin:4px 0; }
+  .batt div { height:100%; background:#3fbf6f; }
   .queue-banner { background:#5a2a1a; color:#ffcfb8; border-radius:6px; padding:6px 8px; font-size:12px; margin:4px 0; }
   .job-remove { color:#ff8a8a; text-decoration:none; margin-left:4px; }
   .legs li.job-complete { color:#5fd38a; }
@@ -120,6 +122,12 @@
         <div class="kv"><span class="k">Sent to robot (/cmd_vel)</span><span class="v" id="cmdvel">-</span></div>
         <div class="kv"><span class="k">Odometry estimate</span><span class="v" id="odomvel">-</span></div>
       </div>
+    </div>
+
+    <div class="card">
+      <h3>Battery</h3>
+      <div class="batt"><div id="battBar" style="width:0%"></div></div>
+      <div class="kv"><span class="k">Charge</span><span class="v" id="batt">no /battery_state</span></div>
     </div>
 
     <div class="card">
@@ -339,8 +347,9 @@ function renderQueue() {
   const q = latestState.queue;
   if (!q) return;
   const banner = document.getElementById('queueBanner');
-  banner.style.display = q.paused ? 'block' : 'none';
-  banner.textContent = q.paused ? `Queue paused - ${q.pause_reason}` : '';
+  const hold = latestState.charging_hold;
+  banner.style.display = q.paused || hold ? 'block' : 'none';
+  banner.textContent = q.paused ? `Queue paused - ${q.pause_reason}` : hold ? `Waiting for charge - ${hold}` : '';
   document.getElementById('queueToggle').textContent = q.paused ? 'Resume queue' : 'Pause queue';
 
   const list = document.getElementById('queueList');
@@ -701,6 +710,14 @@ async function poll() {
     }
     document.getElementById('odomvel').textContent = latestState.odom_twist
       ? `v=${fmt(latestState.odom_twist.lin_x)} w=${fmt(latestState.odom_twist.ang_z)}` : '-';
+    const B = latestState.battery;
+    if (B) {
+      const bar = document.getElementById('battBar');
+      bar.style.width = `${B.pct}%`;
+      bar.style.background = B.pct < 10 ? '#ff6b6b' : B.pct < 20 ? '#f0b429' : '#3fbf6f';
+      document.getElementById('batt').textContent = `${B.pct.toFixed(1)} % · ${B.status} · ${B.voltage.toFixed(1)} V`
+        + (B.charge_speedup !== 1 ? ` · charging sped up x${B.charge_speedup} (demo)` : '');
+    }
     document.getElementById('scan').textContent = latestState.scan
       ? `${latestState.scan.finite}/${latestState.scan.n} valid, min=${fmt(latestState.scan.min_finite)}m`
       : 'no /scan yet';

@@ -20,6 +20,9 @@ DEFAULTS = {
     'safety': {'max_linear': 0.25, 'max_angular': 0.5, 'guard_margin_m': 0.15, 'no_go_lookahead_m': 0.25,
                'tilt_limits': [[25.0, 35.0], [50.0, 22.0]], 'tilt_slow_band_deg': 5.0,
                'tilt_slow_speed': 0.1, 'tilt_release_deg': 2.0},
+    'battery': {'capacity_wh': 960.0, 'idle_w': 40.0, 'wh_per_m': 0.07, 'wh_per_m_per_kg': 0.0007,
+                'charge_w': 480.0, 'est_speed_mps': 0.15, 'reserve_pct': 20.0, 'critical_pct': 10.0,
+                'resume_pct': 80.0, 'dock_radius_m': 0.35},
 }
 
 

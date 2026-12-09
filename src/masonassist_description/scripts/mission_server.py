@@ -22,7 +22,7 @@ import rclpy
 from rclpy.node import Node
 from geometry_msgs.msg import Point, Twist
 from nav_msgs.msg import Odometry
-from sensor_msgs.msg import LaserScan
+from sensor_msgs.msg import BatteryState, LaserScan
 from std_msgs.msg import String
 
 # The dashboard's "known site" overlay comes from the same site model the
@@ -30,13 +30,15 @@ from std_msgs.msg import String
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from site_model import SITE, load_no_go_zones  # noqa: E402
 from transport_mission import (  # noqa: E402
-    MISSIONS, STATIONS, TransportMission, custom_job_spec, validate_goal,
+    DWELL_S, MISSIONS, STATIONS, TransportMission, custom_job_spec, validate_goal,
 )
+from battery_core import ChargePolicy, job_energy_wh, route_length  # noqa: E402
 from site_planner import SitePlanner  # noqa: E402
 from job_queue import JobQueue  # noqa: E402
 from live_map import LiveMap  # noqa: E402
 
 HTTP_PORT = 8080
+BATTERY_STALE_S = 5.0     # /battery_state publishes at 1 Hz; silent = no battery info, no charging policy
 DASHBOARD_HTML_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'dashboard.html')
 
 
@@ -66,6 +68,8 @@ class MissionServerNode(Node):
             'localization_health': None,   # {state,score,std_xy,...} from localization_monitor
             'truth': None,           # {x,y,yaw} simulator ground truth (display/evaluation only)
             'localization': None,    # {odometry, localization} modes the stack was started with
+            'battery': None,         # {pct,status,voltage,charge_speedup} from /battery_state
+            'charging_hold': None,   # why the next job waits for a charge, or None
         }
 
         self.goal_pub = self.create_publisher(Point, '/goal_pose', 10)
@@ -90,13 +94,20 @@ class MissionServerNode(Node):
             'localization': self.declare_parameter('localization', 'none').value}
         self.create_subscription(String, '/mission_status', self._status_cb, 10)
         self.create_subscription(String, '/safety_status', self._safety_cb, 10)
+        self.create_subscription(BatteryState, '/battery_state', self._battery_cb, 10)
+        self.charge_speedup = float(self.declare_parameter('charge_speedup', 1.0).value)  # display only
+        self.battery_t = -math.inf
+        self.policy = ChargePolicy()
+        self.charge_trip = None  # the TransportMission driving to the dock to charge, if any
+        self.job_need_wh = {}    # job id -> predicted energy (planned once)
 
         self.supervisor_t = -math.inf
         self.mission = None  # TransportMission or None
         self.queue = JobQueue()
         self.job_mission = None  # the TransportMission running queue.current, if any
         # routes avoid the no-go zones (config/site.yaml) that apply to the load
-        self.planner = SitePlanner(payload_kg=float(self.declare_parameter('payload_kg', 0.0).value))
+        self.payload_kg = float(self.declare_parameter('payload_kg', 0.0).value)
+        self.planner = SitePlanner(payload_kg=self.payload_kg)
         self.create_timer(0.2, self._mission_tick)
         self.live_map = LiveMap()
         self.last_scan_raw = None
@@ -158,6 +169,48 @@ class MissionServerNode(Node):
     def _localized(self) -> bool:
         return (self.state['localization_health'] or {}).get('state') not in ('lost', 'relocalizing')
 
+    def _battery_cb(self, msg: BatteryState) -> None:
+        status = {BatteryState.POWER_SUPPLY_STATUS_CHARGING: 'charging',
+                  BatteryState.POWER_SUPPLY_STATUS_FULL: 'full'}.get(msg.power_supply_status, 'discharging')
+        with self.lock:
+            self.battery_t = self._now()
+            self.state['battery'] = {'pct': round(100.0 * msg.percentage, 1), 'status': status,
+                                     'voltage': round(msg.voltage, 2), 'charge_speedup': self.charge_speedup}
+
+    def _soc(self):
+        """Call with self.lock held. State of charge 0..1, or None if unknown."""
+        if self._now() - self.battery_t > BATTERY_STALE_S:
+            return None
+        return self.state['battery']['pct'] / 100.0
+
+    def _job_energy(self, job, start):
+        """Predicted Wh for a queued job from the robot's position: every leg
+        planned, legs between load and unload carry the payload."""
+        if job.id not in self.job_need_wh:
+            legs = (job.spec or MISSIONS[job.mission])['legs']
+            points = job.points or {}
+            loaded_m = empty_m = dwell_s = 0.0
+            here, loaded = start, False
+            for station, action in legs:
+                xy = points.get(station) or STATIONS[station][:2]
+                route = (self.planner.plan(here, xy) if here else None) or [xy]
+                d = route_length(here or xy, route)
+                loaded_m, empty_m = (loaded_m + d, empty_m) if loaded else (loaded_m, empty_m + d)
+                if action in ('load', 'unload'):
+                    dwell_s += DWELL_S
+                    loaded = action == 'load'
+                here = xy
+            self.job_need_wh[job.id] = job_energy_wh(loaded_m, empty_m, dwell_s, self.payload_kg)
+        return self.job_need_wh[job.id]
+
+    def _send_to_dock(self, now, start):
+        """Call with self.lock held. Returns the first goal, or None if already there."""
+        dock = STATIONS['dock'][:2]
+        if start is not None and math.hypot(start[0] - dock[0], start[1] - dock[1]) < 0.3:
+            return None
+        self.mission = self.charge_trip = TransportMission.goto(*dock, now, start, self.planner)
+        return self.mission.current_goal()
+
     def _supervisor_cb(self, msg: String) -> None:
         try:
             supervisor = json.loads(msg.data)
@@ -185,7 +238,7 @@ class MissionServerNode(Node):
     def _mission_tick(self) -> None:
         now = self._now()
         goal = None
-        just_failed = False
+        just_failed = stop_driving = False
         with self.lock:
             if self.mission is not None:
                 odom = self.state['odom']
@@ -197,12 +250,22 @@ class MissionServerNode(Node):
                     self.get_logger().info('re-localised: re-planned the current leg from the new pose')
                 self.replan_pending = False
                 just_failed = was_active and self.mission.phase == 'failed'
+            soc = self._soc()
+            if soc is not None and self.policy.must_return(soc) and \
+                    self.mission is not None and self.mission.active and self.mission is not self.charge_trip:
+                self.mission.abort(f'battery critical ({100 * soc:.1f} %) - returned to the dock', now)
+                self.get_logger().warn(f'battery critical ({100 * soc:.1f} %): abandoning the mission, docking')
+                odom = self.state['odom']
+                goal = self._send_to_dock(now, (odom['x'], odom['y']) if odom else None)
+                stop_driving = goal is None      # already at the dock
             self._record_finished_job(now)
             next_goal = self._start_next_job(now)
         if goal is not None:
             self.publish_goal(*goal)
         if next_goal is not None:
             self.publish_goal(*next_goal)
+        if stop_driving:
+            self.cmd_pub.publish(String(data='cancel'))
         if just_failed:
             # stop VFH+ driving toward the abandoned goal (same path as operator cancel)
             self.get_logger().warn(f'mission failed: {self.mission.abort_reason}')
@@ -250,9 +313,31 @@ class MissionServerNode(Node):
             return None
         job = self.queue.next_to_start()
         if job is None:
+            self.state['charging_hold'] = None
             return None
         odom = self.state['odom']
         start = (odom['x'], odom['y']) if odom else None
+        soc = self._soc()
+        if soc is not None:
+            need = self._job_energy(job, start)
+            hold = self.state['charging_hold']
+            if hold is not None and not self.policy.charged(soc):
+                return None
+            if hold is None and not self.policy.can_start(soc, need):
+                if not self.policy.can_start(self.policy.resume, need):
+                    self.queue.mark_started(job, now)
+                    self.queue.finish(job, 'failed', f'needs {need:.0f} Wh, more than a charge gives', 0, now)
+                    return None
+                after = 100 * self.policy.soc_after(soc, need)
+                self.state['charging_hold'] = (f'job #{job.id} would end at {after:.1f} % (reserve '
+                                               f'{100 * self.policy.reserve:.0f} %) - charging to '
+                                               f'{100 * self.policy.resume:.0f} % first')
+                self.get_logger().info(f'battery {100 * soc:.0f} %: {self.state["charging_hold"]}')
+                self.job_need_wh.pop(job.id)       # re-estimate from the dock once charged
+                return self._send_to_dock(now, start)
+            if hold is not None:
+                self.get_logger().info(f'charged to {100 * soc:.0f} % - starting job #{job.id}')
+                self.state['charging_hold'] = None
         m = TransportMission(job.mission, now, start, self.planner, spec=job.spec, points=job.points)
         self.queue.mark_started(job, now)
         self.mission = m

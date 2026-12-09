@@ -104,6 +104,12 @@ def generate_launch_description():
     declare_payload_cog = DeclareLaunchArgument(
         'payload_cog_height', default_value='',
         description="load centre above the deck top in m ('' = resting on its pallet)")
+    declare_battery = DeclareLaunchArgument(
+        'battery_pct', default_value='100',
+        description='simulated battery: state of charge at start, percent (see battery_sim.py)')
+    declare_charge_speedup = DeclareLaunchArgument(
+        'charge_speedup', default_value='1',
+        description='simulated battery: charge this many times faster than the charger (demo only)')
     declare_odometry = DeclareLaunchArgument(
         'odometry', default_value='drift',
         description="'perfect' = /odom is Gazebo's true pose; 'drift' = realistic track "
@@ -364,6 +370,18 @@ def generate_launch_description():
         parameters=[{'use_sim_time': True, 'mode': LaunchConfiguration('odometry')}],
     )
 
+    # simulated battery -> /battery_state (a real robot's BMS driver replaces it)
+    battery_sim_node = Node(
+        package='masonassist_description',
+        executable='battery_sim.py',
+        name='battery_sim',
+        output='screen',
+        parameters=[{'use_sim_time': True,
+                     'initial_pct': ParameterValue(LaunchConfiguration('battery_pct'), value_type=float),
+                     'charge_speedup': ParameterValue(LaunchConfiguration('charge_speedup'), value_type=float),
+                     'payload_kg': ParameterValue(LaunchConfiguration('payload_kg'), value_type=float)}],
+    )
+
     # ----------------------------------------------------------------
     # odom -> base_footprint TF broadcaster
     #
@@ -483,6 +501,8 @@ def generate_launch_description():
         declare_odometry,
         declare_payload,
         declare_payload_cog,
+        declare_battery,
+        declare_charge_speedup,
         declare_localization,
         declare_site,
         set_site_source,
@@ -501,6 +521,7 @@ def generate_launch_description():
         vfh_plus_node,
         safety_supervisor_node,
         odom_drift_node,
+        battery_sim_node,
         static_map_odom,
         slam_node,
         map_server_node,
