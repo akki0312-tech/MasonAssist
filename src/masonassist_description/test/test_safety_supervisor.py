@@ -364,3 +364,30 @@ def test_lost_localisation_allows_rotation_only():
     s.on_localization('ok')
     s.on_nav_cmd(0.2, 0.1, 0.0)
     assert s.output(0.1)[2] == 'ok'
+
+
+def test_drop_ahead_blocks_forward_only_and_stale_drop_sensor_stops():
+    from test_drop_guard import _crest, _flat, _scan
+    s = _healthy()
+    s.use_drop = True
+    s.drop.limit = 22.0                                   # 50 kg
+    steep, _ = _scan(_crest(0.5, 30.0))
+    s.on_drop_scan(steep, 0.0)
+    s.on_drop_scan(steep, 0.0)
+    assert s.output(0.1) == (0.0, 0.1, 'drop_ahead', False)
+    flat, _ = _scan(_flat)
+    for _ in range(3):                                    # a clear view alone does not release
+        s.on_drop_scan(flat, 0.12)
+    assert s.output(0.13)[2] == 'drop_ahead'
+    s.on_nav_cmd(-0.1, 0.0, 0.1)                          # backing away is allowed...
+    assert s.output(0.15) == (-0.1, 0.0, 'ok', False)
+    s.drop.moved(-0.1, 0.0)                               # ...and, with clear scans, releases
+    for _ in range(3):
+        s.on_drop_scan(flat, 0.2)
+    s.on_nav_cmd(0.2, 0.0, 0.2)
+    assert s.output(0.25)[2] == 'ok'
+    s.on_scan(_ranges(), A_MIN, INC, 0.8)                 # everything fresh except the drop sensor
+    s.on_odom(0.8)
+    s.on_heartbeat(0.8)
+    s.on_nav_cmd(0.2, 0.0, 0.8)
+    assert s.output(0.85)[:3] == (0.0, 0.0, 'stale_drop')

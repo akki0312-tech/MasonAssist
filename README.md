@@ -15,10 +15,10 @@ This is a **simulation project**. Nothing here has run on physical hardware.
 | Navigation | 11/11 runs complete across fixed jobs, a custom job, a 5-goal tour and an unmapped box dropped on the route; repeatable to about 1 s and 2 cm | [Navigation evaluation](#navigation-evaluation) |
 | Localisation | odometry drifts like real track odometry (up to 4 m); with a SLAM map and AMCL, 6/6 jobs complete with 2–4 cm mean / 9 cm max pose error. Without localisation, 0/6. A lost robot is noticed and re-localises: moved mid-job 3/3 (detected in 2.2–2.4 s), started away from the dock 5/5 | [Localisation](#localisation-slam-map--amcl-vs-drifting-odometry) |
 | Safety | an independent supervisor has the final say on every command. Every check was triggered live; a frozen navigation node, LiDAR relay, mission server or supervisor each stops the robot. An IMU tilt guard stops a loaded robot climbing or standing on slopes beyond its limit | [Safety supervisor](#safety-supervisor), [verification log](docs/VERIFICATION.md#safety), [tilt guard](docs/terrain/supervisor_guard.md) |
-| Payload & terrain | 0–25 kg: no effect on slopes up to 30° concrete / 20° gravel and clay. 50 kg tips on 30–35°. The tilt guard catches being on such a slope; **no-go zones** marked on the site stop the loaded robot 0.18 m before the crest, so it no longer tips | [Payload & terrain](#payload--terrain-simulation) |
+| Payload & terrain | 0–25 kg: no effect on slopes up to 30° concrete / 20° gravel and clay. 50 kg tips on 30–35°. The tilt guard catches being on such a slope. A **drop-off sensor** stops the loaded robot 0.70–0.80 m before an unmarked steep crest, so it no longer tips (zones: 0.18 m, where marked) | [Payload & terrain](#payload--terrain-simulation) |
 | Hardware-ready | robot and site described in two config files; the robot plans on its SLAM map (7/7 runs, same as the authored layout) | [Planning on the SLAM map](#planning-on-the-slam-map), [Running on a real robot](#running-on-a-real-robot) |
 | Battery | jobs start only if the battery is predicted to finish them above a 20 % reserve; otherwise the robot docks and charges to 80 % first. Below 10 % mid-trip it abandons the trip and docks. Both checked live | [Battery & charging](#battery--charging) |
-| Tests | 266 unit tests; reproducible evaluation tools for navigation, mapping and terrain | [Tests](#tests) |
+| Tests | 280 unit tests; reproducible evaluation tools for navigation, mapping and terrain | [Tests](#tests) |
 
 Every result comes from tools in this repository and can be re-run (`tools/`). The raw data is in `docs/`.
 
@@ -33,7 +33,7 @@ Every result comes from tools in this repository and can be re-run (`tools/`). T
 - **Live obstacle map** — obstacles the LiDAR sees that aren't in the site layout (debris, a new pallet) and that stay put for 4 s are learned into an occupancy grid. The robot reroutes around them immediately, and they clear again once the LiDAR sees through the empty space.
 - **Local obstacle avoidance** — a VFH+ (Vector Field Histogram Plus) controller drives between waypoints using live 360° LiDAR.
 - **Human-aware safety** — LiDAR returns that *aren't* part of the known site layout are treated as possible people or debris. The robot slows to 40 % within 2 m and stops within 1 m in its path, then resumes 1 s after the path clears.
-- **Independent safety supervisor** — a separate node has the final say on every velocity command. It stops the robot if navigation, the LiDAR, odometry, the IMU or the operator link goes silent, latches the e-stop, clamps speed, blocks driving into anything at the body, and keeps a loaded robot within a payload-dependent tilt limit. Below it, the tracks stop by themselves if commands stop arriving.
+- **Independent safety supervisor** — a separate node has the final say on every velocity command. It stops the robot if navigation, the LiDAR, odometry, the IMU or the operator link goes silent, latches the e-stop, clamps speed, blocks driving into anything at the body, keeps a loaded robot within a payload-dependent tilt limit, and stops before the ground ahead drops away too steeply (a downward-looking drop-off sensor). Below it, the tracks stop by themselves if commands stop arriving.
 - **Recovery and failure handling** — escape and rotate-in-place recovery. If a leg makes no progress for 45 s it's re-planned, and after 2 re-plans the mission fails cleanly with a reason.
 - **Operator controls** — pause, resume, cancel, emergency stop. Clearing an e-stop leaves the robot *paused*: it never starts moving again on its own.
 - **Battery & auto-charging** — a simulated battery drains with time, distance and payload. Before each job the dispatcher plans its legs and predicts the energy; a job that would end below the reserve waits while the robot charges at the dock. A critically low battery ends the current trip and sends the robot to the dock.
@@ -176,9 +176,11 @@ Navigation never drives the robot directly. `vfh_plus_node` publishes `/cmd_vel_
 | Tilt (IMU) at or above the payload's limit: 35° up to 25 kg, 22° at 50 kg. Released 2° below the limit; Resume allows creeping off at 0.1 m/s | `tilt_limit` |
 | The body's leading edge, plus 0.25 m, would enter a no-go zone (from `site.yaml`) that applies to this payload. Rotation is allowed; a robot already inside may only creep out | `no_go_zone` |
 | `/robot_pose` older than 0.5 s, when no-go zones apply | `stale_pose` |
+| The ground ahead (drop-off sensor) falls away more steeply than the payload's tilt limit, or a beam finds no ground at all. Forward only: reversing and turning are allowed, and it releases only after the robot has backed or turned away | `drop_ahead` |
+| `/drop_scan/points` older than 0.5 s | `stale_drop` |
 
 - **Speed limits:** speeds above 0.25 m/s / 0.5 rad/s are clamped, and to 0.1 m/s within 5° of the tilt limit.
-- **Tilt limits** come from the terrain tests below. They stop a loaded robot climbing or standing on a slope that's too steep. They can't prevent rolling over a crest onto a steep descent, because the tilt only rises once the robot is already going over. That's what **no-go zones** are for: steep slopes marked in advance in `site.yaml`, with a payload limit. The planner routes around them, and the supervisor won't drive into them ([details](docs/terrain/supervisor_guard.md)).
+- **Tilt limits** come from the terrain tests below. They stop a loaded robot climbing or standing on a slope that's too steep. They can't prevent rolling over a crest onto a steep descent, because the tilt only rises once the robot is already going over. Two things prevent it. **No-go zones** are steep slopes marked in advance in `site.yaml`, with a payload limit; the planner routes around them and the supervisor won't drive into them. The **drop-off sensor** sees an unmarked descent before the robot reaches it ([details](docs/terrain/supervisor_guard.md)).
 - **Independence:** it runs separately from navigation, with its own rules in `safety_supervisor_core.py`, so a hung, crashed or misbehaving navigation node can't keep the robot moving.
 - **Sim time:** command and sensor ages are measured in sim time (which is wall time on a real robot), with a 1.0 s wall-clock backstop. With the Gazebo window open, the simulation itself sometimes pauses, for up to 0.82 s of wall time in which only about 0.12 s of sim time passes. The robot can't move during those pauses, so they don't count as stale. Judged in wall time, they caused up to 11 false stops per mission.
 - **Backstop below the supervisor:** the track controllers stop the tracks if no command has arrived for 0.5 s.
@@ -345,7 +347,7 @@ What the results show:
 - **Up to 25 kg the robot is unaffected.** It handled every slope up to 30° on concrete and up to 20° on gravel and clay, with no slip, no slide-back and 7–10 cm stopping distances.
 - **50 kg is the limit case.** The load's centre sits about 0.43 m above the ground. Braking down a 30° slope, or simply standing on 35°, tipped the robot over (pitch about 90°). On 30° gravel it slid 1.3 m before stopping.
 - **Operating limit taken from these results:** with a 50 kg load, stay on slopes of 20° or less; empty or at 25 kg, up to 30° on concrete.
-- **The safety supervisor's IMU tilt guard enforces part of this** ([results](docs/terrain/supervisor_guard.md)). With 50 kg it stops the robot climbing onto 30° and holds it when it's standing on 30–35°, while loaded 20° slopes and the empty robot on 30° are unaffected. It **can't** prevent the crest roll-over: with 50 kg, driving off the plateau onto 30° or 35° tipped the robot whether at a constant 0.1 m/s, at 0.25 m/s, with or without a stop. The tip happens as it rolls over the edge, before the tilt reaches the limit. Avoiding it needs the slope known in advance. **No-go zones** do that: with every ramp of 30° or more marked as a zone for loads over 25 kg, the 50 kg robot stopped **0.18 m before the crest** of the 30° and 35° concrete and 30° gravel descents, still level, instead of tipping or sliding. The empty robot and loaded 20° slopes were unaffected ([results](docs/terrain/supervisor_guard.md#no-go-zones-added-after-the-tilt-guard)).
+- **The safety supervisor's IMU tilt guard enforces part of this** ([results](docs/terrain/supervisor_guard.md)). With 50 kg it stops the robot climbing onto 30° and holds it when it's standing on 30–35°, while loaded 20° slopes and the empty robot on 30° are unaffected. It **can't** prevent the crest roll-over: with 50 kg, driving off the plateau onto 30° or 35° tipped the robot whether at a constant 0.1 m/s, at 0.25 m/s, with or without a stop. The tip happens as it rolls over the edge, before the tilt reaches the limit. Avoiding it needs the slope known in advance. **No-go zones** do that: with every ramp of 30° or more marked as a zone for loads over 25 kg, the 50 kg robot stopped **0.18 m before the crest** of the 30° and 35° concrete and 30° gravel descents, still level, instead of tipping or sliding. The empty robot and loaded 20° slopes were unaffected ([results](docs/terrain/supervisor_guard.md#no-go-zones-added-after-the-tilt-guard)). **With no zones at all**, the drop-off sensor stopped the 50 kg robot **0.70–0.80 m before** those crests, level, while 50 kg on 20° and the empty robot on 30° drove down and up as before ([results](docs/terrain/supervisor_guard.md#drop-off-sensor-added-after-the-zones)).
 - **Approach corners:** climbs from level ground onto 35° concrete and 30° gravel stalled at the sharp corner where the ground meets the ramp, even empty. Placed directly on those slopes, it held and drove up. That's an approach-geometry limit, not a grip limit.
 - **Why the drive has acceleration limits:** this test first showed the tracks changing speed instantly (stopping in under 2 cm from 0.25 m/s). The drive now accelerates and brakes at 0.5 m/s², about 7 cm to stop.
 - **This is a rough model.** It uses Coulomb friction, where weight cancels out of grip, which is why payload mostly matters through tipping. Real tracks on soil also sink and shear, and real motors have torque limits. Read these numbers as relative, not absolute.
@@ -355,6 +357,8 @@ What the results show:
 ```bash
 python3 tools/terrain_test.py                                   # full matrix, ~80 min
 python3 tools/terrain_test.py --payloads 0 --lanes concrete_10  # quick check
+python3 tools/terrain_test.py --supervisor                      # tilt guard + no-go zones
+python3 tools/terrain_test.py --supervisor --no-zones           # tilt guard + drop-off sensor only
 ```
 
 ### Battery & charging
@@ -426,6 +430,7 @@ The logic doesn't change: navigation, safety supervisor, missions, dashboard, SL
 | `OdometryPublisher` → `odom_drift` | Track-encoder odometry publishing `/odom` and TF `odom→base_footprint`, ideally fused with the IMU (e.g. `robot_localization`) |
 | Gazebo LiDAR + `scan_frame_fix` | The LiDAR's ROS driver, publishing `/scan` in `laser_frame` |
 | Gazebo IMU | IMU driver → `/imu` |
+| Gazebo drop-off sensor (5 × 8 beams) | A downward-tilted depth camera or ToF/LiDAR array about 0.4 m up at the front, publishing `/drop_scan/points` in the sensor frame; set its rows, columns and height in `robot.yaml` (`drop_sensor:`) |
 | `battery_sim` | The BMS driver, publishing `sensor_msgs/BatteryState` on `/battery_state`, and a real dock charger with contacts |
 | Software e-stop | A hardware e-stop circuit that cuts motor power. The software one stays as a second layer |
 | `worker_mover`, `/ground_truth/odom`, `set_pose` | Not used |
@@ -466,6 +471,7 @@ curl -X POST localhost:8080/api/queue -H 'Content-Type: application/json' \
 | `/odom` | `nav_msgs/Odometry` | `odom_drift` → TF `odom→base_footprint`, AMCL, supervisor |
 | `/map` | `nav_msgs/OccupancyGrid` | `map_server` (saved SLAM map) → AMCL |
 | `/imu` | `sensor_msgs/Imu` | Gazebo IMU on the robot (10 Hz) → `safety_supervisor` (tilt guard) |
+| `/drop_scan/points` | `sensor_msgs/PointCloud2` | Gazebo drop-off sensor (10 Hz, 5 × 8 beams, sensor frame) → `safety_supervisor` (drop guard) |
 | `/robot_pose` | `nav_msgs/Odometry` (frame `map`) | `map_pose_publisher` (AMCL's `map→odom` + `/odom`) → `vfh_plus_node`, `mission_server` |
 | `/cmd_vel_nav` | `geometry_msgs/Twist` | `vfh_plus_node` → `safety_supervisor` |
 | `/cmd_vel` | `geometry_msgs/Twist` | `safety_supervisor` → bridge → TrackedVehicle (20 Hz, always) |
@@ -487,9 +493,9 @@ source /opt/ros/jazzy/setup.bash && source install/setup.bash
 python3 -m pytest src/masonassist_description/test/
 ```
 
-266 tests covering:
+280 tests covering:
 - the VFH+ core and node, and LiDAR self-occlusion handling;
-- safety zones and the safety supervisor, including the tilt guard and no-go zones;
+- safety zones and the safety supervisor, including the tilt guard, no-go zones and the drop-off guard (ground profiles ray-cast over crests, edges, holes, ramps and walls);
 - the A\* planner, the live obstacle map, the mission sequencer and the job queue (including saving and restoring it);
 - the robot and site config files, and the SLAM-map site model (keep-outs, cleanup, every leg routable on the map);
 - world-vs-obstacle-registry consistency;
@@ -504,7 +510,7 @@ python3 -m pytest src/masonassist_description/test/
 ## Limitations
 
 - **Simulation only** — no hardware testing.
-- **Slopes must be marked** — the IMU tilt guard only reacts once the robot is on a slope, and the 2D LiDAR doesn't see slopes (it sees ramps as walls). Crest roll-over is prevented only where a steep slope is marked as a no-go zone in `site.yaml`; an unmarked steep descent is still dangerous with a heavy load. In simulation, Gazebo's IMU orientation is exact.
+- **The drop-off sensor only looks ahead** — it stopped the 50 kg robot before every steep descent tested, without zones. But it sees nothing sideways or behind (when reversing), and how early it catches an edge depends on its mounting height. The simulated ground is clean: water, glass, dark or very rough ground are untested. Marking known steep slopes as no-go zones remains the stronger protection. In simulation, Gazebo's IMU orientation is exact.
 - **Odometry drift is modelled, not physical** — `odom_drift` adds track-odometry-style errors to the simulator's true motion. A real robot's drift will have its own character, and AMCL's noise parameters may need retuning.
 - **Keep-outs are hand-made** — planning uses the SLAM map, but a 2D LiDAR can't map objects lower than its scan plane, so those are keep-out boxes in `config/site.yaml`. Here they come from the simulation's knowledge of the world; on a real site an operator draws them. Anything new and low that nobody drew is invisible to the robot. There is no Nav2. The live map only learns objects that stay put for 4 s.
 - **Relocalisation needs a distinctive view** — AMCL starts at the dock; a lost robot (moved mid-job, or started elsewhere) is found by matching its scan against the map, which worked in 8/8 test runs. Where two places look alike, the monitor keeps turning and searching, and gives up after 90 s for the operator. A real site that changes a lot from the map would make this harder.
@@ -538,7 +544,7 @@ src/masonassist_description/
   worlds/construction_site.world        construction site: stations, materials, building, facilities, workers
   worlds/terrain_test.world             ramp lanes (slope x surface) and a side slope
   maps/construction_site.{yaml,pgm}     SLAM map of the site (AMCL localises on it)
-  config/robot.yaml                     robot parameters (body, LiDAR, speeds, tilt limits, battery)
+  config/robot.yaml                     robot parameters (body, LiDAR, speeds, tilt limits, battery, drop-off sensor)
   config/site.yaml                      site: obstacle source (SLAM map / layout), keep-outs, no-go zones, stations, missions
   config/terrain_site.yaml              no-go zones for the terrain test world (generated)
   config/amcl.yaml, slam_mapping.yaml   localisation and mapping parameters
@@ -546,6 +552,7 @@ src/masonassist_description/
     vfh_plus_core.py                    VFH+ algorithm (ROS-free)
     vfh_plus_node.py                    ROS controller: VFH+, recovery, escape, safety gate
     safety_supervisor_core.py           independent safety rules (ROS-free)
+    drop_guard.py                       drop-off sensor -> ground profile ahead -> too steep? (ROS-free)
     safety_supervisor.py                ROS node: /cmd_vel_nav -> checks -> /cmd_vel
     safety_zones.py                     human-aware slow/stop logic (ROS-free)
     site_planner.py                     A* route planner on the known layout + learned obstacles (ROS-free)

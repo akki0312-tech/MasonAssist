@@ -15,6 +15,7 @@ import math
 
 import numpy as np
 
+from drop_guard import DropGuard
 from robot_config import ROBOT
 
 CMD_TIMEOUT_S = 0.3
@@ -84,7 +85,7 @@ def tilt_from_quaternion(x, y, z, w):
 
 class SafetySupervisorCore:
 
-    def __init__(self, require_operator_link=True, use_imu=False, payload_kg=0.0, zones=None):
+    def __init__(self, require_operator_link=True, use_imu=False, payload_kg=0.0, zones=None, use_drop=False):
         """zones: {name: (cx, cy, hx, hy)} no-go zones that apply at this
         payload (site_config.zones_blocking); needs the pose (on_pose)."""
         self.require_operator_link = require_operator_link
@@ -99,6 +100,10 @@ class SafetySupervisorCore:
         self.imu_t = None
         self.tilt_stopped = False    # latched at the limit, released with hysteresis
         self.tilt_override = False   # operator 'resume' while tilt-stopped: creep allowed
+        self.q = (0.0, 0.0, 0.0, 1.0)  # orientation from the IMU, levels the drop sensor's points
+        self.use_drop = use_drop
+        self.drop = DropGuard(self.tilt_limit)   # same payload rule as the tilt guard
+        self.drop_t = None
         self.estop = False
         self.hold = False            # after clear_estop: zero until 'resume'
         self.cancelled = False       # after cancel: zero until a new goal
@@ -137,11 +142,17 @@ class SafetySupervisorCore:
 
     def on_imu(self, qx, qy, qz, qw, now, sim_now=None):
         self.imu_t = (now, now if sim_now is None else sim_now)
+        self.q = (qx, qy, qz, qw)
         self.tilt = tilt_from_quaternion(qx, qy, qz, qw)
         if self.tilt >= self.tilt_limit:
             self.tilt_stopped = True
         elif self.tilt < self.tilt_limit - TILT_RELEASE_DEG:
             self.tilt_stopped = self.tilt_override = False
+
+    def on_drop_scan(self, points, now, sim_now=None):
+        """points: the drop sensor's (x, y, z) per beam, None for no return."""
+        self.drop_t = (now, now if sim_now is None else sim_now)
+        self.drop.update(points, self.q)
 
     def on_pose(self, x, y, yaw, now, sim_now=None):
         self.pose = (x, y, yaw)
@@ -206,6 +217,8 @@ class SafetySupervisorCore:
             return 0.0, 0.0, 'stale_odom', False
         if self.use_imu and self._stale(self.imu_t, now, sim_now, SENSOR_TIMEOUT_S):
             return 0.0, 0.0, 'stale_imu', False
+        if self.use_drop and self._stale(self.drop_t, now, sim_now, SENSOR_TIMEOUT_S):
+            return 0.0, 0.0, 'stale_drop', False
         if self.zones and self._stale(self.pose_t, now, sim_now, SENSOR_TIMEOUT_S):
             return 0.0, 0.0, 'stale_pose', False
         if self.require_operator_link and (self.link_t is None or now - self.link_t > LINK_TIMEOUT_S):
@@ -238,6 +251,10 @@ class SafetySupervisorCore:
         if (lin > 0 and self.front_clear < GUARD_MARGIN_M) or \
                 (lin < 0 and self.rear_clear < GUARD_MARGIN_M):
             return 0.0, ang, 'collision_guard', clamped
+        if self.use_drop and lin > 0 and self.drop.blocked:
+            # the ground ahead falls away too steeply for this payload: no
+            # forward motion; reversing and turning away stay possible
+            return 0.0, ang, 'drop_ahead', clamped
         if self.localization in ('lost', 'relocalizing') and lin != 0.0:
             return 0.0, ang, 'localization_lost', clamped
         if self.zones and lin != 0.0 and not inside:

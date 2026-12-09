@@ -47,9 +47,11 @@ def generate_launch_description():
         DeclareLaunchArgument('payload_cog_height', default_value=''),
         DeclareLaunchArgument('headless', default_value='true'),
         DeclareLaunchArgument('supervisor', default_value='false'),
+        # the supervisor's no-go zones for this world (tools/make_terrain_world.py);
+        # a file without zones tests the drop-off sensor on its own
+        DeclareLaunchArgument('site_config', default_value=os.path.join(pkg_share, 'config', 'terrain_site.yaml')),
         SetEnvironmentVariable('GZ_SIM_RESOURCE_PATH', resource_path),
-        # the supervisor's no-go zones for this world (tools/make_terrain_world.py)
-        SetEnvironmentVariable('MASONASSIST_SITE_CONFIG', os.path.join(pkg_share, 'config', 'terrain_site.yaml')),
+        SetEnvironmentVariable('MASONASSIST_SITE_CONFIG', LaunchConfiguration('site_config')),
         IncludeLaunchDescription(
             PythonLaunchDescriptionSource(os.path.join(
                 get_package_share_directory('ros_gz_sim'), 'launch', 'gz_sim.launch.py')),
@@ -64,7 +66,8 @@ def generate_launch_description():
                         '/model/masonassist/odometry_sim@nav_msgs/msg/Odometry@gz.msgs.Odometry',
                         '/world/masonassist_world/set_pose@ros_gz_interfaces/srv/SetEntityPose',
                         '/imu@sensor_msgs/msg/Imu[gz.msgs.IMU',
-                        '/scan_raw@sensor_msgs/msg/LaserScan@gz.msgs.LaserScan'],
+                        '/scan_raw@sensor_msgs/msg/LaserScan@gz.msgs.LaserScan',
+                        '/drop_scan/points@sensor_msgs/msg/PointCloud2[gz.msgs.PointCloudPacked'],
              remappings=[('/world/masonassist_world/clock', '/clock'),
                          ('/model/masonassist/cmd_vel', '/cmd_vel'),
                          ('/model/masonassist/odometry_sim', '/ground_truth/odom')]),

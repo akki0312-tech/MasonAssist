@@ -64,6 +64,7 @@ install(
     scripts/site_model.py
     scripts/site_config.py
     scripts/localization_monitor_core.py
+    scripts/drop_guard.py
     scripts/battery_core.py
     scripts/worker_mover.py
   DESTINATION lib/${PROJECT_NAME}

@@ -20,7 +20,8 @@ from geometry_msgs.msg import Point, Twist
 from rclpy.clock import Clock, ClockType
 from nav_msgs.msg import Odometry
 from rclpy.node import Node
-from sensor_msgs.msg import Imu, LaserScan
+from sensor_msgs.msg import Imu, LaserScan, PointCloud2
+from sensor_msgs_py import point_cloud2
 from std_msgs.msg import String
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
@@ -37,11 +38,13 @@ class SafetySupervisor(Node):
         self.declare_parameter('require_operator_link', True)
         self.declare_parameter('use_imu', True)          # tilt guard from /imu
         self.declare_parameter('payload_kg', 0.0)        # tilt limit and no-go zones
+        self.declare_parameter('use_drop', True)         # drop-off guard from /drop_scan/points
         payload = float(self.get_parameter('payload_kg').value)
         # no-go zones (config/site.yaml) that apply at this payload
         zones = zones_blocking(load_no_go_zones(), payload)
         self.core = SafetySupervisorCore(self.get_parameter('require_operator_link').value,
-                                         self.get_parameter('use_imu').value, payload, zones)
+                                         self.get_parameter('use_imu').value, payload, zones,
+                                         self.get_parameter('use_drop').value)
         if zones:
             self.get_logger().info(f'no-go zones for {payload:g} kg: {", ".join(zones)}')
         self.last_reason = None
@@ -54,6 +57,7 @@ class SafetySupervisor(Node):
         self.create_subscription(Odometry, '/odom', lambda _m: self.core.on_odom(*self._now()), 10)
         self.create_subscription(LaserScan, '/scan', self._scan_cb, 10)
         self.create_subscription(Imu, '/imu', self._imu_cb, 20)
+        self.create_subscription(PointCloud2, '/drop_scan/points', self._drop_cb, 10)
         self.create_subscription(Odometry, '/robot_pose', self._pose_cb, 20)
         self.create_subscription(String, '/localization_status',
                                  lambda m: self.core.on_localization(json.loads(m.data).get('state', 'ok')), 10)
@@ -83,11 +87,16 @@ class SafetySupervisor(Node):
         q = msg.orientation
         self.core.on_imu(q.x, q.y, q.z, q.w, *self._now())
 
+    def _drop_cb(self, msg):
+        pts = point_cloud2.read_points_numpy(msg, field_names=('x', 'y', 'z')).tolist()   # row-major, steepest row first
+        self.core.on_drop_scan([tuple(p) if all(map(math.isfinite, p)) else None for p in pts], *self._now())
+
     def _scan_cb(self, msg):
         self.core.on_scan(msg.ranges, msg.angle_min, msg.angle_increment, *self._now())
 
     def _tick(self):
         lin, ang, reason, clamped = self.core.output(*self._now())
+        self.core.drop.moved(lin, ang)       # a seen drop releases only after turning or backing away
         out = Twist()
         out.linear.x = lin
         out.angular.z = ang
@@ -98,6 +107,7 @@ class SafetySupervisor(Node):
             'tilt_deg': round(self.core.tilt, 1) if self.core.use_imu else None,
             'tilt_limit_deg': round(self.core.tilt_limit, 1) if self.core.use_imu else None,
             'zone': self.core.zone_hit,
+            'drop_deg': round(self.core.drop.descent, 1) if self.core.use_drop else None,
         })))
         if reason != self.last_reason:
             if reason == 'ok':

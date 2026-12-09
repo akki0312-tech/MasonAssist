@@ -58,3 +58,26 @@ The tilt guard can't prevent the crest roll-over, so steep slopes are now marked
 - **Unaffected cases:** 20° slopes with 50 kg (no zone there) and the empty robot on 30° (zones only apply above 25 kg).
 - **"Placed on the slope" with 50 kg is not a meaningful case any more.** Teleporting the loaded robot directly onto 30° and 35° tipped it twice while it was settling, before any command was sent. Once on such a slope, the tilt guard holds it until an operator presses Resume, so it did not reverse off by itself. With zones the robot never gets onto those slopes loaded. The exit rule (a robot inside a zone may only creep out) is covered by unit tests.
 - **Unmapped slopes are still a gap:** the zones only protect slopes someone has marked.
+
+## Drop-off sensor (added after the zones)
+
+Zones only protect slopes someone marked. The robot now also carries a **drop-off sensor**: a small downward-looking range array at the front, about 0.43 m above the ground (5 columns × 8 rows, 15–50° below horizontal). `drop_guard.py` turns its beams into a ground profile ahead, levelled with the IMU, and the supervisor blocks forward motion (`drop_ahead`) when the ground ahead falls away more steeply than the payload's tilt limit (35° up to 25 kg, 22° at 50 kg). A beam that finds no ground at all counts as a drop for any payload. Reversing and turning stay allowed, and a drop it has seen stays blocked until the robot has backed or turned away.
+
+Same harness and commands, **with no zones at all** (`python3 tools/terrain_test.py --supervisor --no-zones`), so only the sensor can stop a crest. Full table: [supervisor_drop.md](supervisor_drop.md); data: [supervisor_drop.csv](supervisor_drop.csv).
+
+| Payload | Lane | Downhill (from the plateau) | Climb | Max tilt |
+|---|---|---|---|---|
+| 50 kg | concrete_20 | reached (allowed) | reached | 26.7° (tilt guard: crest roll-over, as before) |
+| 50 kg | concrete_30 | **stopped 0.80 m before the crest** | stopped by the tilt guard | 0.4° downhill |
+| 50 kg | concrete_35 | **stopped 0.70 m before the crest** | stalled at the ramp foot (approach corner, as before) | 0.4° downhill |
+| 50 kg | gravel_30 | **stopped 0.72 m before the crest** | stopped by the tilt guard | 0.4° downhill |
+| 0 kg | concrete_30 | reached (allowed) | reached | 33.1° |
+
+- **Crest roll-over prevented without zones.** With 50 kg and no zones, these descents tipped the robot (concrete) or slid it 1.3 m (gravel). With the sensor it stops 0.70–0.80 m before the crest, still level. That's further back than the zones' 0.18 m, because the sensor sees the slope ahead.
+- **Allowed slopes are unaffected:** 50 kg down and up 20°, and the empty robot down and up 30°.
+- **Flat site, no false stops:** on the construction site, `tools/eval_navigation.py --scenarios bricks,blocks,goals --reps 1` completed all three, with no supervisor override at all.
+- **Found and fixed on the way (all measured):**
+  - Measuring the fall from an *assumed* ground point (under the sensor, or under the tracks' front) gave false stops on allowed 20° and 30° descents. With the nose overhanging the crest, that assumed ground isn't there. Only measured ground counts now.
+  - Telling ground from obstacles against a *level* reference threw away the ramp ahead while climbing, which gave false stops part-way up. It now uses the robot's own plane.
+- **"Placed" cases are still placement artefacts:** teleporting 50 kg onto 30° tipped it once more while settling, before any command.
+- **What it can't see:** only ahead, so not sideways or behind when reversing. Its look-ahead is set by its height: an edge is caught roughly where the grazing beam meets it, so a sensor mounted lower sees later. In simulation the ground is clean. Water, glass, dark or very rough ground would need checking on a real sensor.

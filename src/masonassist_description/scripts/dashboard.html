@@ -250,11 +250,13 @@ function renderSupervisor() {
     stale_odom: 'STOP - odometry stale', link_lost: 'STOP - operator link lost',
     stale_cmd: 'zero - no navigation command', collision_guard: 'BLOCKED - obstacle at body',
     tilt_limit: 'STOP - tilt limit (press Resume to creep off)', stale_imu: 'STOP - tilt sensor stale',
-    no_go_zone: 'BLOCKED - no-go zone for this load', stale_pose: 'STOP - pose stale (needed for no-go zones)'};
+    no_go_zone: 'BLOCKED - no-go zone for this load', stale_pose: 'STOP - pose stale (needed for no-go zones)',
+    drop_ahead: 'BLOCKED - ground drops away ahead (reverse or turn)', stale_drop: 'STOP - drop sensor stale'};
   const tilt = (s.tilt_deg !== null && s.tilt_deg !== undefined)
     ? ` · tilt ${s.tilt_deg.toFixed(1)}° (limit ${s.tilt_limit_deg.toFixed(0)}°)` : '';
   el.textContent = (labels[s.reason] || s.reason) + (s.zone ? ` (${s.zone})` : '') +
-    (s.clamped ? ' (speed clamped)' : '') + tilt;
+    (s.clamped ? ' (speed clamped)' : '') + tilt +
+    (s.reason === 'drop_ahead' && s.drop_deg !== null ? ` · ${s.drop_deg.toFixed(0)}° fall ahead` : '');
   el.style.color = s.reason === 'ok' ? '#5fd38a' : (s.reason === 'stale_cmd' ? '' : '#ff6b6b');
 }
 

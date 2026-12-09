@@ -19,6 +19,8 @@ directly on each lane of worlds/terrain_test.world:
   python3 tools/terrain_test.py --payloads 0 --lanes concrete_10  # quick check
   python3 tools/terrain_test.py --supervisor                      # tilt-guard checks, through
                                                                   # the safety supervisor
+  python3 tools/terrain_test.py --supervisor --no-zones           # the same with no no-go zones:
+                                                                  # the drop-off sensor on its own
 
 Gazebo's track model (surface-motion conveyor, mu 0.9) is a rough stand-in
 for real tracks on real ground: treat the numbers as relative, not absolute.
@@ -52,6 +54,7 @@ CROSS_Y = cross_slope_y() + 1.5 * math.cos(math.radians(CROSS_DEG))
 TIP_MARGIN_DEG = 10.0                              # pitch/roll this far beyond the ground's own tilt = unstable
 STOPPED_MPS = 0.01
 OUT_DEFAULT = os.path.join(WS, 'docs', 'terrain')
+NO_ZONES_SITE = os.path.join(WS, 'src', 'masonassist_description', 'config', 'site.yaml')   # no_go_zones: {}
 COLUMNS = ['payload_kg', 'test', 'lane', 'surface', 'mu', 'slope_deg', 'speed', 'result', 'time_s', 'slip', 'max_pitch_deg',
            'max_roll_deg', 'stop_dist_m', 'slide_m', 'side_drift_m_per_m', 'note']
 
@@ -142,6 +145,13 @@ class Rig:
             if s['t'] - t0 > timeout:
                 return samples, False
             time.sleep(0.02)
+
+    def back_off(self):
+        """Reverse ~5 cm: after a teleport the supervisor's drop guard may
+        still hold a drop seen at the previous spot, and releases only once
+        the robot has backed or turned away (as an operator would)."""
+        self.run(-0.1, lambda s: False, 0.5)
+        self.hold(0.5)
 
     def hold(self, seconds):
         """Zero command for `seconds` of sim time; returns samples."""
@@ -287,6 +297,7 @@ def guard_tests(rig, payload, rows):
         x1 = X0 + run + PLATEAU
         # down the far ramp from the plateau (the case that tipped at 50 kg)
         rig.place(x1 - 1.2, y, h + 0.1)
+        rig.back_off()
         rig.reset_sup()
         samples, reached = rig.run(0.25, lambda s: s['x'] > x1 + run / 2, 40.0)
         held = rig.hold(5.0)
@@ -307,18 +318,20 @@ def guard_tests(rig, payload, rows):
             f"; drove up {moved_up:+.2f} m when asked; reversed off the ramp: {'yes' if left else 'no'}")
         # climb from level ground
         rig.place(-1.5, y, 0.1)
+        rig.back_off()
         rig.reset_sup()
         samples, reached = rig.run(0.25, lambda s: s['x'] > X0 + run + 0.6, 60.0)
         row('guard_climb', key, samples, reached,
             f"; front {X0 - (samples[-1]['x'] + 0.3625):+.2f} m before the ramp foot" if not reached else '')
 
 
-def start_stack(payload, gui, supervisor=False):
+def start_stack(payload, gui, supervisor=False, zones=True):
     subprocess.run([os.path.join(WS, 'stop_demo.sh')], capture_output=True, timeout=60)
     log = open(f'/tmp/masonassist_terrain_{payload:g}kg.log', 'w')
     proc = subprocess.Popen(['ros2', 'launch', 'masonassist_description', 'terrain_test.launch.py',
                              f'payload_kg:={payload:g}', f'headless:={"false" if gui else "true"}',
-                             f'supervisor:={"true" if supervisor else "false"}'],
+                             f'supervisor:={"true" if supervisor else "false"}']
+                            + ([] if zones else [f'site_config:={NO_ZONES_SITE}']),
                             stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
     return proc
 
@@ -392,12 +405,14 @@ def write_outputs(out, rows, profiles):
     return '\n'.join(lines)
 
 
-def write_guard_outputs(out, rows):
-    with open(os.path.join(out, 'supervisor_guard.csv'), 'w', newline='') as f:
+def write_guard_outputs(out, rows, zones=True):
+    name = 'supervisor_guard' if zones else 'supervisor_drop'
+    with open(os.path.join(out, name + '.csv'), 'w', newline='') as f:
         w = csv.DictWriter(f, fieldnames=COLUMNS)
         w.writeheader()
         w.writerows(rows)
-    lines = ['# Tilt guard through the safety supervisor (simulation)', '',
+    lines = ['# Tilt guard through the safety supervisor (simulation)' if zones else
+             '# Drop-off sensor through the safety supervisor, no no-go zones (simulation)', '',
              'Same vehicle and terrain as summary.md, but commands go through the safety supervisor '
              'with its IMU tilt guard (limit 35° up to 25 kg, 20° at 50 kg; creep speed 0.1 m/s within 5° '
              'of the limit; stop at the limit). Commanded speed 0.25 m/s.', '',
@@ -405,7 +420,7 @@ def write_guard_outputs(out, rows):
     for r in rows:
         lines.append(f"| {r['payload_kg']:g} kg | {r['lane']} | {r['test'].replace('guard_', '')} | {r['result']} | "
                      f"{r['max_pitch_deg']}° | {r['note']} |")
-    with open(os.path.join(out, 'supervisor_guard.md'), 'w') as f:
+    with open(os.path.join(out, name + '.md'), 'w') as f:
         f.write('\n'.join(lines) + '\n')
     return '\n'.join(lines)
 
@@ -417,6 +432,9 @@ def main():
     ap.add_argument('--gui', action='store_true')
     ap.add_argument('--supervisor', action='store_true',
                     help='tilt-guard checks through the safety supervisor (writes supervisor_guard.*)')
+    ap.add_argument('--no-zones', action='store_true',
+                    help='with --supervisor: no no-go zones, so only the drop-off sensor can stop a crest '
+                         '(writes supervisor_drop.*)')
     ap.add_argument('--out', default=OUT_DEFAULT)
     args = ap.parse_args()
     payloads = [float(p) for p in args.payloads.split(',')]
@@ -435,7 +453,7 @@ def main():
     rows, profiles = [], []
     for payload in payloads:
         print(f'[{payload:g} kg] starting terrain world...', flush=True)
-        proc = start_stack(payload, args.gui, args.supervisor)
+        proc = start_stack(payload, args.gui, args.supervisor, zones=not args.no_zones)
         try:
             t0 = time.monotonic()
             rig.state = None
@@ -458,7 +476,7 @@ def main():
             rig.cmd = 0.0
             stop_stack(proc)
     if args.supervisor:
-        print('\n' + write_guard_outputs(args.out, rows))
+        print('\n' + write_guard_outputs(args.out, rows, zones=not args.no_zones))
     else:
         print('\n' + write_outputs(args.out, rows, profiles))
     print(f'\nResults: {args.out}')

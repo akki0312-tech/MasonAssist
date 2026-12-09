@@ -45,3 +45,15 @@ battery:                   # energy model + charging policy (modelled, not measu
   critical_pct: 10.0       # below this mid-job: abandon the job and dock
   resume_pct: 80.0         # charge to this before taking jobs again
   dock_radius_m: 0.35      # charging contacts engage within this of the dock station
+
+drop_sensor:               # downward-looking range array at the front (drop_guard.py)
+  height_m: 0.43           # sensor above the ground under it, robot level (measured in simulation; a short mast)
+  rows: 8                  # beam rows, evenly spaced over rows_deg (negative = below horizontal),
+  rows_deg: [-50.0, -15.0] # in the order the sensor reports them (steepest first)
+  cols: 5                  # columns over cols_deg (azimuth), covering the track width
+  cols_deg: [-20.05, 20.05]
+  range_max_m: 2.0         # no return within this = the ground is lower than the beam went
+  ground_tol_m: 0.05       # returns higher than the robot's ground + this are obstacles, not ground
+  min_drop_m: 0.05         # falls smaller than this are not drops (gravel, small kerbs)
+  block_scans: 2           # consecutive steep scans to block; clear ones to release
+  clear_scans: 3

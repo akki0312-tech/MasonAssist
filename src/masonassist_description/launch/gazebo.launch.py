@@ -421,6 +421,7 @@ def generate_launch_description():
         output='screen',
         arguments=[
             '/scan_raw@sensor_msgs/msg/LaserScan@gz.msgs.LaserScan',
+            '/drop_scan/points@sensor_msgs/msg/PointCloud2[gz.msgs.PointCloudPacked',   # drop-off sensor (5 x 8 beams)
         ],
     )
 

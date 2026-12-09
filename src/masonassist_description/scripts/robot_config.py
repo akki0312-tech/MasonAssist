@@ -23,6 +23,9 @@ DEFAULTS = {
     'battery': {'capacity_wh': 960.0, 'idle_w': 40.0, 'wh_per_m': 0.07, 'wh_per_m_per_kg': 0.0007,
                 'charge_w': 480.0, 'est_speed_mps': 0.15, 'reserve_pct': 20.0, 'critical_pct': 10.0,
                 'resume_pct': 80.0, 'dock_radius_m': 0.35},
+    'drop_sensor': {'height_m': 0.43, 'rows': 8, 'rows_deg': [-50.0, -15.0], 'cols': 5,
+                    'cols_deg': [-20.05, 20.05], 'range_max_m': 2.0, 'ground_tol_m': 0.05,
+                    'min_drop_m': 0.05, 'block_scans': 2, 'clear_scans': 3},
 }
 
 
