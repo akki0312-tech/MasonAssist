@@ -15,7 +15,7 @@ import math
 
 import numpy as np
 
-from drop_guard import DropGuard
+from drop_guard import DropGuard, LowObstacleGuard, low_obstacles, unseen_by_lidar
 from robot_config import ROBOT
 
 CMD_TIMEOUT_S = 0.3
@@ -104,6 +104,8 @@ class SafetySupervisorCore:
         self.use_drop = use_drop
         self.drop = DropGuard(self.tilt_limit)   # same payload rule as the tilt guard
         self.drop_t = None
+        self.low = LowObstacleGuard()            # objects below the LiDAR, from the same sensor
+        self.lidar_xy = []           # LiDAR returns, base_link (x, y)
         self.estop = False
         self.hold = False            # after clear_estop: zero until 'resume'
         self.cancelled = False       # after cancel: zero until a new goal
@@ -153,6 +155,7 @@ class SafetySupervisorCore:
         """points: the drop sensor's (x, y, z) per beam, None for no return."""
         self.drop_t = (now, now if sim_now is None else sim_now)
         self.drop.update(points, self.q)
+        self.low.update(unseen_by_lidar(low_obstacles(points), self.lidar_xy))
 
     def on_pose(self, x, y, yaw, now, sim_now=None):
         self.pose = (x, y, yaw)
@@ -191,6 +194,7 @@ class SafetySupervisorCore:
             ok &= ~((deg >= lo) & (deg <= hi))
         x = LIDAR_X_OFFSET + r[ok] * np.cos(a[ok])     # base_link frame
         y = r[ok] * np.sin(a[ok])
+        self.lidar_xy = list(zip(x.tolist(), y.tolist()))
         lane = np.abs(y) <= BODY_HALF_WIDTH_M
         ahead = x[lane & (x > BODY_FRONT_M)] - BODY_FRONT_M
         behind = -x[lane & (x < -BODY_REAR_M)] - BODY_REAR_M
@@ -255,6 +259,10 @@ class SafetySupervisorCore:
             # the ground ahead falls away too steeply for this payload: no
             # forward motion; reversing and turning away stay possible
             return 0.0, ang, 'drop_ahead', clamped
+        if self.use_drop and lin > 0 and self.low.blocked:
+            # something lower than the LiDAR in the lane ahead (rubble, a
+            # dropped pallet): no forward motion until turned or backed away
+            return 0.0, ang, 'low_obstacle', clamped
         if self.localization in ('lost', 'relocalizing') and lin != 0.0:
             return 0.0, ang, 'localization_lost', clamped
         if self.zones and lin != 0.0 and not inside:

@@ -5,7 +5,8 @@ import sys
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "scripts"))
 
 from drop_guard import (  # noqa: E402
-    COLS_RAD, HEIGHT_M, RANGE_MAX_M, ROWS_RAD, DropGuard, descent_deg, ground_profile,
+    BODY_FRONT_M, COLS_RAD, HEIGHT_M, LOOK_M, RANGE_MAX_M, ROWS_RAD, X_OFFSET_M, DropGuard,
+    LowObstacleGuard, descent_deg, ground_profile, low_obstacles, unseen_by_lidar,
 )
 from safety_supervisor_core import tilt_limit  # noqa: E402
 
@@ -142,3 +143,67 @@ def test_climbing_a_ramp_is_not_a_drop():
         def ramp(x, th=th):                    # the ground plane through the point under the sensor, rising
             return -HEIGHT_M * math.cos(th) + (x - HEIGHT_M * math.sin(th)) * math.tan(th)
         assert _descent(ramp, pitch_deg=-deg) == 0.0
+
+
+# -- low objects (below the 2D LiDAR) -----------------------------------------
+
+def _nearest_low(ground, **kw):
+    """m ahead of the body front of the nearest low-object return, or None."""
+    obs = low_obstacles(_scan(ground, **kw)[0])
+    return min(x for x, _ in obs) - BODY_FRONT_M if obs else None
+
+
+def _box(d, h):                                # a box h high, its face d m ahead of the sensor
+    return (d, d + 0.3, -HEIGHT_M + h)
+
+
+def test_flat_ground_has_no_low_objects():
+    assert _nearest_low(_flat) is None
+
+
+def test_low_boxes_are_seen_with_room_to_stop():
+    for h in (0.15, 0.3):
+        for d in (0.3, 0.6, 0.9, 1.2):
+            near = _nearest_low(_flat, obstacle=_box(d, h))
+            assert near is not None and abs(near - (d + X_OFFSET_M - BODY_FRONT_M)) < 0.05
+    for d in (0.3, 0.6):                       # a brick on edge: only near
+        assert _nearest_low(_flat, obstacle=_box(d, 0.08)) is not None
+
+
+def test_what_the_tracks_drive_over_is_not_an_object():
+    for d in (0.3, 0.6, 0.9):
+        assert _nearest_low(_flat, obstacle=_box(d, 0.04)) is None
+
+
+def test_ramps_are_ground_not_objects():
+    for deg in (20.0, 30.0, 35.0):
+        t, th = math.tan(math.radians(deg)), math.radians(deg)
+        for c in (0.0, 0.2, 0.5, 1.0):         # level, the ramp's foot c m ahead of the sensor
+            assert _nearest_low(lambda x, c=c: -HEIGHT_M + max(0.0, x - c) * t) is None
+
+        def plane(x):                          # nose-down on the ramp
+            return -HEIGHT_M * math.cos(th) - (x + HEIGHT_M * math.sin(th)) * t
+        for f in (0.0, 0.3, 0.6, 1.0):         # ... with the flat floor f m ahead
+            assert _nearest_low(lambda x, f=f: plane(min(x, f)), pitch_deg=deg) is None
+
+        def ramp(x):                           # climbing it
+            return -HEIGHT_M * math.cos(th) + (x - HEIGHT_M * math.sin(th)) * t
+        assert _nearest_low(ramp, pitch_deg=-deg) is None
+
+
+def test_what_the_lidar_sees_is_left_to_it():
+    obs = [(1.0, 0.0), (1.5, 0.2)]
+    assert unseen_by_lidar(obs, [(1.1, 0.05), (3.0, 0.0)]) == [(1.5, 0.2)]
+    assert unseen_by_lidar(obs, []) == obs
+
+
+def test_low_object_guard_blocks_in_the_lane_and_latches_until_backed_off():
+    g = LowObstacleGuard()
+    ahead = [(BODY_FRONT_M + LOOK_M - 0.1, 0.0)]
+    assert not g.update([(BODY_FRONT_M + LOOK_M + 0.3, 0.0)])     # further: not yet
+    assert not g.update([(BODY_FRONT_M + 0.3, 0.8)])              # beside the lane
+    assert not g.update(ahead) and g.update(ahead)
+    assert g.nearest is not None and abs(g.nearest - (LOOK_M - 0.1)) < 1e-9
+    assert g.update([]) and g.update([]) and g.update([])         # under the beams now: still blocked
+    g.moved(-0.1, 0.0)                                            # backed away
+    assert g.update([]) is False

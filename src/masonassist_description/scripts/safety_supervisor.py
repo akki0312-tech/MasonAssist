@@ -96,6 +96,7 @@ class SafetySupervisor(Node):
 
     def _tick(self):
         lin, ang, reason, clamped = self.core.output(*self._now())
+        self.core.low.moved(lin, ang)
         self.core.drop.moved(lin, ang)       # a seen drop releases only after turning or backing away
         out = Twist()
         out.linear.x = lin
@@ -108,6 +109,7 @@ class SafetySupervisor(Node):
             'tilt_limit_deg': round(self.core.tilt_limit, 1) if self.core.use_imu else None,
             'zone': self.core.zone_hit,
             'drop_deg': round(self.core.drop.descent, 1) if self.core.use_drop else None,
+            'low_obstacle_m': round(self.core.low.nearest, 2) if self.core.use_drop and self.core.low.nearest is not None else None,
         })))
         if reason != self.last_reason:
             if reason == 'ok':

@@ -44,6 +44,13 @@ GROUND_TOL_M = CFG['ground_tol_m']
 MIN_DROP_M = CFG['min_drop_m']
 BLOCK_SCANS = CFG['block_scans']
 CLEAR_SCANS = CFG['clear_scans']
+X_OFFSET_M = CFG['x_offset_m']      # sensor ahead of base_link
+STEP_M = CFG['step_m']              # lower than this: the tracks drive over it
+CLIMB_MAX_DEG = CFG['climb_max_deg']  # rising ground steeper than this is an object's face, not a ramp
+LOOK_M = CFG['look_m']              # low objects closer than this ahead of the body front block
+LIDAR_MATCH_M = CFG['lidar_match_m']  # a LiDAR return this close: the LiDAR sees it, not a low object
+BODY_FRONT_M = ROBOT['body']['front_m']
+BODY_HALF_WIDTH_M = ROBOT['body']['half_width_m']
 
 
 def _linspace(lo, hi, n):
@@ -112,6 +119,49 @@ def descent_deg(profile):
     return worst
 
 
+def _valid(p):
+    return p is not None and all(map(math.isfinite, p)) and math.sqrt(sum(v * v for v in p)) < RANGE_MAX_M - 0.01
+
+
+def low_obstacles(points):
+    """(x, y) in base_link of returns on something the tracks can't drive
+    over: more than STEP_M above the plane the robot stands on, and rising
+    from the last ground point before it (in its column) more steeply than
+    CLIMB_MAX_DEG - a ramp (35 deg at most) is ground, the face of a box is
+    not. Robot frame, like the obstacle filter of ground_profile: climbing,
+    the ramp is the robot's own ground. Tall things are included too;
+    unseen_by_lidar() keeps only what the 2D LiDAR (0.27 m) misses."""
+    out = []
+    for c in range(len(COLS_RAD)):
+        gs, gh = 0.0, 0.0                     # last ground point: the ground under the sensor to start
+        for r in range(len(ROWS_RAD)):        # nearest first
+            p = points[r * len(COLS_RAD) + c]
+            if not _valid(p):
+                continue
+            s, h = p[0], p[2] + HEIGHT_M
+            if h <= STEP_M:
+                gs, gh = s, h
+            elif math.degrees(math.atan2(h - gh, s - gs)) > CLIMB_MAX_DEG:
+                out.append((X_OFFSET_M + p[0], p[1]))
+    return out
+
+
+def ground_points(points):
+    """base_link (x, y) of returns on drivable ground (no higher than
+    STEP_M above the robot's plane, robot frame)."""
+    return [(X_OFFSET_M + p[0], p[1]) for p in points if _valid(p) and p[2] + HEIGHT_M <= STEP_M]
+
+
+def unseen_by_lidar(obstacles, lidar_xy):
+    """obstacles: base_link (x, y); lidar_xy: the LiDAR's returns, base_link
+    (x, y) pairs. Keeps the obstacles with no LiDAR return within
+    LIDAR_MATCH_M - walls, pallets and people are the LiDAR's and the
+    collision guard's; what is left is lower than the LiDAR."""
+    m2 = LIDAR_MATCH_M * LIDAR_MATCH_M
+    return [(x, y) for x, y in obstacles
+            if not any((x - lx) ** 2 + (y - ly) ** 2 < m2 for lx, ly in lidar_xy)]
+
+
 class DropGuard:
     """Blocks after BLOCK_SCANS steep scans. Releases only after CLEAR_SCANS
     clear ones AND once the robot has turned or backed away (moved()): close
@@ -132,7 +182,10 @@ class DropGuard:
 
     def update(self, points, q=(0.0, 0.0, 0.0, 1.0)):
         self.descent = max(descent_deg(col) for col in ground_profile(points, q))
-        if self.descent > self.limit:
+        return self._step(self.descent > self.limit)
+
+    def _step(self, bad):
+        if bad:
             self._bad, self._good = self._bad + 1, 0
         else:
             self._bad, self._good = 0, self._good + 1
@@ -141,3 +194,19 @@ class DropGuard:
         elif self._good >= CLEAR_SCANS and self._backed_off:
             self.blocked = False
         return self.blocked
+
+
+class LowObstacleGuard(DropGuard):
+    """Blocks forward motion before a low object in the body's lane, closer
+    than LOOK_M ahead of the front - same latch as DropGuard: close up, the
+    object passes under the steepest beam and the view looks clear."""
+
+    def __init__(self):
+        super().__init__(None)
+        self.nearest = None          # m ahead of the body front, last scan
+
+    def update(self, obstacles):
+        """obstacles: base_link (x, y) of low objects (unseen_by_lidar)."""
+        ahead = [x - BODY_FRONT_M for x, y in obstacles if abs(y) <= BODY_HALF_WIDTH_M]
+        self.nearest = min(ahead) if ahead else None
+        return self._step(self.nearest is not None and self.nearest < LOOK_M)

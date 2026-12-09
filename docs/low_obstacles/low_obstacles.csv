@@ -1,0 +1,7 @@
+height_m,goal,box_at,result,reason,time_s,min_gap_m,climbed_m,supervisor,live_map_cells
+0.12,"4.5,0","2.2,0",complete,,106,0.56,0.0,low_obstacle,4
+0.12,"-4,1","-2.18,0.27",complete,,94,0.56,0.0,low_obstacle,6
+0.12,"3.5,1","2.15,0.37",complete,,98,0.47,0.0,low_obstacle,5
+0.2,"4.5,0","2.2,0",complete,,103,0.56,0.0,low_obstacle,5
+0.2,"-4,1","-2.18,0.27",complete,,94,0.55,0.0,low_obstacle,4
+0.2,"3.5,1","2.15,0.37",complete,,96,0.44,0.0,low_obstacle,5

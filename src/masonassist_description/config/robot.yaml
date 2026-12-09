@@ -57,3 +57,9 @@ drop_sensor:               # downward-looking range array at the front (drop_gua
   min_drop_m: 0.05         # falls smaller than this are not drops (gravel, small kerbs)
   block_scans: 2           # consecutive steep scans to block; clear ones to release
   clear_scans: 3
+  # low objects (below the 2D LiDAR's 0.27 m): stop before them, teach the live map
+  x_offset_m: 0.39         # sensor ahead of base_link
+  step_m: 0.06             # lower than this the tracks drive over it
+  climb_max_deg: 45.0      # rising steeper than this is an object's face (ramps are at most 35 deg)
+  look_m: 0.8              # a low object closer than this ahead of the body front blocks forward motion
+  lidar_match_m: 0.2       # a LiDAR return this close: the LiDAR sees it (wall, pallet, person)

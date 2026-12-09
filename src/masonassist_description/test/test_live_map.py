@@ -84,3 +84,23 @@ def test_negative_inf_beams_do_not_clear_space():
     no_info[centre - 5:centre + 6] = -np.inf             # "too close" readings: no information
     m.update(POSE, no_info, ANGLE_MIN, INC, 1.0)
     assert _occupied_near(m, *TARGET, now=0.5 + PERSIST_S)
+
+
+def test_low_object_layer_persists_survives_lidar_and_clears_on_ground():
+    m = LiveMap()
+    obj = [(1.8, 0.0)]                               # base_link: TARGET, open ground
+    at = TARGET
+    for t in (0.0, 0.5, 1.0, PERSIST_S + 1.0):
+        m.update_low(POSE, obj, [], t)
+    assert _occupied_near(m, *at, PERSIST_S + 1.0)
+    # the LiDAR beam passes right over it (nothing there at 0.27 m): stays
+    for t in (PERSIST_S + 1.5, PERSIST_S + 2.0, PERSIST_S + 2.5):
+        m.update(POSE, _scan(), ANGLE_MIN, INC, t)
+    assert _occupied_near(m, *at, PERSIST_S + 2.5)
+    # the drop sensor sees ground there again (object removed): clears
+    for t in range(6):
+        m.update_low(POSE, [], obj, PERSIST_S + 3.0 + t)
+    assert not _occupied_near(m, *at, PERSIST_S + 9.0)
+    m.update_low(POSE, obj, [], 20.0)
+    m.clear()
+    assert m.cells(20.0) == []

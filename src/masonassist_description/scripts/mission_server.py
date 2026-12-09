@@ -22,7 +22,8 @@ import rclpy
 from rclpy.node import Node
 from geometry_msgs.msg import Point, Twist
 from nav_msgs.msg import Odometry
-from sensor_msgs.msg import BatteryState, LaserScan
+from sensor_msgs.msg import BatteryState, LaserScan, PointCloud2
+from sensor_msgs_py import point_cloud2
 from std_msgs.msg import String
 
 # The dashboard's "known site" overlay comes from the same site model the
@@ -36,6 +37,8 @@ from battery_core import ChargePolicy, job_energy_wh, route_length  # noqa: E402
 from site_planner import SitePlanner  # noqa: E402
 from job_queue import JobQueue  # noqa: E402
 from live_map import LiveMap  # noqa: E402
+from drop_guard import ground_points, low_obstacles, unseen_by_lidar  # noqa: E402
+from robot_config import ROBOT  # noqa: E402
 
 HTTP_PORT = 8080
 BATTERY_STALE_S = 5.0     # /battery_state publishes at 1 Hz; silent = no battery info, no charging policy
@@ -96,6 +99,8 @@ class MissionServerNode(Node):
         self.create_subscription(Odometry, self.declare_parameter('pose_topic', '/odom').value,
                                  self._odom_cb, 10)
         self.create_subscription(LaserScan, '/scan', self._scan_cb, 10)
+        self.create_subscription(PointCloud2, '/drop_scan/points', self._drop_cb, 10)
+        self.last_drop = None    # the drop sensor's points: low objects for the live map
         self.create_subscription(Twist, '/cmd_vel', self._cmd_vel_cb, 10)
         self.create_subscription(Twist, '/cmd_vel_nav', self._cmd_vel_nav_cb, 10)
         self.create_subscription(String, '/supervisor_status', self._supervisor_cb, 10)
@@ -139,6 +144,11 @@ class MissionServerNode(Node):
         with self.lock:
             self.state['odom'] = {'x': p.x, 'y': p.y, 'yaw': _yaw_of(msg.pose.pose.orientation)}
             self.state['odom_twist'] = {'lin_x': t.linear.x, 'ang_z': t.angular.z}
+
+    def _drop_cb(self, msg: PointCloud2) -> None:
+        pts = point_cloud2.read_points_numpy(msg, field_names=('x', 'y', 'z')).tolist()
+        with self.lock:
+            self.last_drop = [tuple(p) if all(map(math.isfinite, p)) else None for p in pts]
 
     def _scan_cb(self, msg: LaserScan) -> None:
         finite = [r for r in msg.ranges if math.isfinite(r)]
@@ -295,7 +305,7 @@ class MissionServerNode(Node):
         """2 Hz: fold the latest scan into the live obstacle map and hand the
         persistent learned obstacles to the planner."""
         with self.lock:
-            odom, scan = self.state['odom'], self.last_scan_raw
+            odom, scan, drop = self.state['odom'], self.last_scan_raw, self.last_drop
             if not self._localized():
                 return          # a wrong pose would turn real walls into 'learned obstacles'
         if odom is None or scan is None:
@@ -303,7 +313,13 @@ class MissionServerNode(Node):
         now = self._now()
         ranges, angle_min, inc = scan
         with self.lock:   # HTTP threads read the map too
-            self.live_map.update((odom['x'], odom['y'], odom['yaw']), ranges, angle_min, inc, now)
+            pose = (odom['x'], odom['y'], odom['yaw'])
+            self.live_map.update(pose, ranges, angle_min, inc, now)
+            if drop is not None:
+                # objects below the LiDAR: what the drop sensor sees and the LiDAR does not
+                lidar = [(ROBOT['lidar']['x_offset_m'] + r * math.cos(angle_min + i * inc), r * math.sin(angle_min + i * inc))
+                         for i, r in enumerate(ranges) if math.isfinite(r)]
+                self.live_map.update_low(pose, unseen_by_lidar(low_obstacles(drop), lidar), ground_points(drop), now)
             self.planner.set_dynamic(self.live_map.persistent(now))
 
     def clear_map(self) -> None:

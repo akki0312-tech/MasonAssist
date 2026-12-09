@@ -391,3 +391,22 @@ def test_drop_ahead_blocks_forward_only_and_stale_drop_sensor_stops():
     s.on_heartbeat(0.8)
     s.on_nav_cmd(0.2, 0.0, 0.8)
     assert s.output(0.85)[:3] == (0.0, 0.0, 'stale_drop')
+
+
+def test_low_obstacle_blocks_forward_only_unless_the_lidar_sees_it():
+    from test_drop_guard import _flat, _scan, HEIGHT_M
+    low, _ = _scan(_flat, obstacle=(0.5, 0.8, -HEIGHT_M + 0.15))   # 0.15 m high, ~0.53 m ahead of the front
+    s = _healthy()
+    s.use_drop = True
+    s.on_drop_scan(low, 0.0)
+    s.on_drop_scan(low, 0.0)
+    assert s.output(0.1) == (0.0, 0.1, 'low_obstacle', False)
+    s.on_nav_cmd(-0.1, 0.0, 0.1)                          # reversing is allowed
+    assert s.output(0.15) == (-0.1, 0.0, 'ok', False)
+    # the same returns with the LiDAR seeing something there (a pallet, a
+    # wall): the collision guard's business, not a low object
+    s = _healthy(hits={a: 0.6 / math.cos(math.radians(a)) for a in range(-30, 31, 2)})   # its face, 0.6 m from the LiDAR
+    s.use_drop = True
+    s.on_drop_scan(low, 0.0)
+    s.on_drop_scan(low, 0.0)
+    assert s.output(0.1)[2] == 'ok'

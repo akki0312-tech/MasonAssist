@@ -18,7 +18,8 @@ This is a **simulation project**. Nothing here has run on physical hardware.
 | Payload & terrain | 0–25 kg: no effect on slopes up to 30° concrete / 20° gravel and clay. 50 kg tips on 30–35°. The tilt guard catches being on such a slope. A **drop-off sensor** stops the loaded robot 0.70–0.80 m before an unmarked steep crest, so it no longer tips (zones: 0.18 m, where marked) | [Payload & terrain](#payload--terrain-simulation) |
 | Hardware-ready | robot and site described in two config files; the robot plans on its SLAM map (7/7 runs, same as the authored layout) | [Planning on the SLAM map](#planning-on-the-slam-map), [Running on a real robot](#running-on-a-real-robot) |
 | Battery | jobs start only if the battery is predicted to finish them above a 20 % reserve; otherwise the robot docks and charges to 80 % first. Below 10 % mid-trip it abandons the trip and docks. Both checked live | [Battery & charging](#battery--charging) |
-| Tests | 280 unit tests; reproducible evaluation tools for navigation, mapping and terrain | [Tests](#tests) |
+| Low objects | a box lower than the LiDAR dropped on the route, unmarked: before, the robot drove into it 6/6 and every job failed; now it stops, learns the box and drives around it: 6/6 complete, closest pass 0.44 m | [Unmarked low objects](#unmarked-low-objects) |
+| Tests | 288 unit tests; reproducible evaluation tools for navigation, mapping and terrain | [Tests](#tests) |
 
 Every result comes from tools in this repository and can be re-run (`tools/`). The raw data is in `docs/`.
 
@@ -33,7 +34,7 @@ Every result comes from tools in this repository and can be re-run (`tools/`). T
 - **Live obstacle map** — obstacles the LiDAR sees that aren't in the site layout (debris, a new pallet) and that stay put for 4 s are learned into an occupancy grid. The robot reroutes around them immediately, and they clear again once the LiDAR sees through the empty space.
 - **Local obstacle avoidance** — a VFH+ (Vector Field Histogram Plus) controller drives between waypoints using live 360° LiDAR.
 - **Human-aware safety** — LiDAR returns that *aren't* part of the known site layout are treated as possible people or debris. The robot slows to 40 % within 2 m and stops within 1 m in its path, then resumes 1 s after the path clears.
-- **Independent safety supervisor** — a separate node has the final say on every velocity command. It stops the robot if navigation, the LiDAR, odometry, the IMU or the operator link goes silent, latches the e-stop, clamps speed, blocks driving into anything at the body, keeps a loaded robot within a payload-dependent tilt limit, and stops before the ground ahead drops away too steeply (a downward-looking drop-off sensor). Below it, the tracks stop by themselves if commands stop arriving.
+- **Independent safety supervisor** — a separate node has the final say on every velocity command. It stops the robot if navigation, the LiDAR, odometry, the IMU or the operator link goes silent, latches the e-stop, clamps speed, blocks driving into anything at the body, keeps a loaded robot within a payload-dependent tilt limit, and stops before the ground ahead drops away too steeply or before an object too low for the LiDAR (both seen by a downward-looking sensor at the front). Below it, the tracks stop by themselves if commands stop arriving.
 - **Recovery and failure handling** — escape and rotate-in-place recovery. If a leg makes no progress for 45 s it's re-planned, and after 2 re-plans the mission fails cleanly with a reason.
 - **Operator controls** — pause, resume, cancel, emergency stop. Clearing an e-stop leaves the robot *paused*: it never starts moving again on its own.
 - **Battery & auto-charging** — a simulated battery drains with time, distance and payload. Before each job the dispatcher plans its legs and predicts the energy; a job that would end below the reserve waits while the robot charges at the dock. A critically low battery ends the current trip and sends the robot to the dock.
@@ -178,6 +179,7 @@ Navigation never drives the robot directly. `vfh_plus_node` publishes `/cmd_vel_
 | `/robot_pose` older than 0.5 s, when no-go zones apply | `stale_pose` |
 | The ground ahead (drop-off sensor) falls away more steeply than the payload's tilt limit, or a beam finds no ground at all. Forward only: reversing and turning are allowed, and it releases only after the robot has backed or turned away | `drop_ahead` |
 | `/drop_scan/points` older than 0.5 s | `stale_drop` |
+| An object lower than the LiDAR (seen by the drop-off sensor, more than 0.06 m high, not seen by the LiDAR) in the body's lane less than 0.8 m ahead. Forward only, releases after backing or turning away, like `drop_ahead` | `low_obstacle` |
 
 - **Speed limits:** speeds above 0.25 m/s / 0.5 rad/s are clamped, and to 0.1 m/s within 5° of the tilt limit.
 - **Tilt limits** come from the terrain tests below. They stop a loaded robot climbing or standing on a slope that's too steep. They can't prevent rolling over a crest onto a steep descent, because the tilt only rises once the robot is already going over. Two things prevent it. **No-go zones** are steep slopes marked in advance in `site.yaml`, with a payload limit; the planner routes around them and the supervisor won't drive into them. The **drop-off sensor** sees an unmarked descent before the robot reaches it ([details](docs/terrain/supervisor_guard.md)).
@@ -262,6 +264,25 @@ What the columns mean:
 - **Run conditions:** this reference run used perfect odometry (the simulator's true pose), from before localisation and the drive acceleration limits were added. The localisation comparison below repeats these scenarios with drifting odometry and AMCL. After the acceleration limits, a bricks / blocks / goals check completed in 159 / 172 / 164 s.
 - **Debris:** both debris runs learned the box (26 and 27 cells), rerouted once and completed.
 - **Supervisor:** it never had to override navigation in these runs.
+
+### Unmarked low objects
+
+The 2D LiDAR scans 0.27 m above the ground, so it can't see a pile of bricks, a pallet base or rubble lower than that. The site's own low objects are keep-outs drawn in `site.yaml`, but a new one that nobody drew was invisible. The front drop-off sensor already looks at the ground 0.36–1.6 m ahead. It now also reports returns that rise more than 0.06 m above the robot's ground, more steeply than 45° (a box's face, not a ramp), where the LiDAR has nothing within 0.2 m. With those returns:
+- the safety supervisor stops forward motion (`low_obstacle`), and
+- the live map learns them in a separate layer that LiDAR beams can't clear (they pass over it), so the planner routes around them.
+
+`tools/low_obstacle_test.py` drops a 0.5 × 0.5 m box, 0.12 or 0.2 m high, about 2 m along the planned route from the dock, on 3 routes, and sends the robot to the goal ([before](docs/low_obstacles/low_obstacles_before.md), [after](docs/low_obstacles/low_obstacles.md)).
+
+| | Jobs complete | Closest gap to the box | What happened |
+|---|---|---|---|
+| Before | 0/6 | 0.00 m (every run) | drove into the box, made no progress, failed after 2 replans |
+| After | **6/6** | 0.44–0.56 m | stopped (`low_obstacle`), learned the box (4–6 cells), drove around it; 94–106 s |
+
+On the construction site (bricks, blocks, 5 goals) the supervisor never stepped in, and on the ramp lanes it never reported `low_obstacle` (ramps are not objects). In the unit tests' ray-cast a 0.15 m box is seen 1.2 m ahead of the body; an 0.08 m one only within about 0.6 m.
+
+```bash
+python3 tools/low_obstacle_test.py                       # 3 routes x 2 heights, ~15 min headless
+```
 
 ### Localisation: SLAM map + AMCL vs drifting odometry
 
@@ -471,7 +492,7 @@ curl -X POST localhost:8080/api/queue -H 'Content-Type: application/json' \
 | `/odom` | `nav_msgs/Odometry` | `odom_drift` → TF `odom→base_footprint`, AMCL, supervisor |
 | `/map` | `nav_msgs/OccupancyGrid` | `map_server` (saved SLAM map) → AMCL |
 | `/imu` | `sensor_msgs/Imu` | Gazebo IMU on the robot (10 Hz) → `safety_supervisor` (tilt guard) |
-| `/drop_scan/points` | `sensor_msgs/PointCloud2` | Gazebo drop-off sensor (10 Hz, 5 × 8 beams, sensor frame) → `safety_supervisor` (drop guard) |
+| `/drop_scan/points` | `sensor_msgs/PointCloud2` | Gazebo drop-off sensor (10 Hz, 5 × 8 beams, sensor frame) → `safety_supervisor` (drop guard, low objects), `mission_server` (live map) |
 | `/robot_pose` | `nav_msgs/Odometry` (frame `map`) | `map_pose_publisher` (AMCL's `map→odom` + `/odom`) → `vfh_plus_node`, `mission_server` |
 | `/cmd_vel_nav` | `geometry_msgs/Twist` | `vfh_plus_node` → `safety_supervisor` |
 | `/cmd_vel` | `geometry_msgs/Twist` | `safety_supervisor` → bridge → TrackedVehicle (20 Hz, always) |
@@ -493,9 +514,9 @@ source /opt/ros/jazzy/setup.bash && source install/setup.bash
 python3 -m pytest src/masonassist_description/test/
 ```
 
-280 tests covering:
+288 tests covering:
 - the VFH+ core and node, and LiDAR self-occlusion handling;
-- safety zones and the safety supervisor, including the tilt guard, no-go zones and the drop-off guard (ground profiles ray-cast over crests, edges, holes, ramps and walls);
+- safety zones and the safety supervisor, including the tilt guard, no-go zones and the drop-off guard (ground profiles ray-cast over crests, edges, holes, ramps and walls) and low-object detection (boxes vs ramps, bumps and what the LiDAR sees);
 - the A\* planner, the live obstacle map, the mission sequencer and the job queue (including saving and restoring it);
 - the robot and site config files, and the SLAM-map site model (keep-outs, cleanup, every leg routable on the map);
 - world-vs-obstacle-registry consistency;
@@ -510,9 +531,9 @@ python3 -m pytest src/masonassist_description/test/
 ## Limitations
 
 - **Simulation only** — no hardware testing.
-- **The drop-off sensor only looks ahead** — it stopped the 50 kg robot before every steep descent tested, without zones. But it sees nothing sideways or behind (when reversing), and how early it catches an edge depends on its mounting height. The simulated ground is clean: water, glass, dark or very rough ground are untested. Marking known steep slopes as no-go zones remains the stronger protection. In simulation, Gazebo's IMU orientation is exact.
+- **The drop-off sensor only looks ahead** — it stopped the 50 kg robot before every steep descent tested, without zones. It can also stop the robot when it shouldn't: going down the allowed 20° slope with 50 kg, it stopped the robot part-way down in 1 of 5 runs (`drop_ahead`, as the robot pitched to 28° going over the crest); the other 4 reached the bottom. But it sees nothing sideways or behind (when reversing), and how early it catches an edge depends on its mounting height. The simulated ground is clean: water, glass, dark or very rough ground are untested. Marking known steep slopes as no-go zones remains the stronger protection. In simulation, Gazebo's IMU orientation is exact.
 - **Odometry drift is modelled, not physical** — `odom_drift` adds track-odometry-style errors to the simulator's true motion. A real robot's drift will have its own character, and AMCL's noise parameters may need retuning.
-- **Keep-outs are hand-made** — planning uses the SLAM map, but a 2D LiDAR can't map objects lower than its scan plane, so those are keep-out boxes in `config/site.yaml`. Here they come from the simulation's knowledge of the world; on a real site an operator draws them. Anything new and low that nobody drew is invisible to the robot. There is no Nav2. The live map only learns objects that stay put for 4 s.
+- **Keep-outs are still hand-made, but no longer the only protection** — planning uses the SLAM map, but a 2D LiDAR can't map objects lower than its scan plane, so the site's known low objects are keep-out boxes in `config/site.yaml`. Here they come from the simulation's knowledge of the world; on a real site an operator draws them. A *new* low object nobody drew is now seen by the front drop-off sensor (6/6 test boxes avoided), but only straight ahead: not beside or behind the robot, not under 0.06 m, and an 0.08 m object only within about 0.6 m. Right in front of the body (closer than ~0.36 m) is a blind spot, so the stop latches until the robot backs or turns away. A learned low object stays on the map until the sensor sees ground there again or the map is cleared. There is no Nav2. The live map only learns objects that stay put for 4 s.
 - **Relocalisation needs a distinctive view** — AMCL starts at the dock; a lost robot (moved mid-job, or started elsewhere) is found by matching its scan against the map, which worked in 8/8 test runs. Where two places look alike, the monitor keeps turning and searching, and gives up after 90 s for the operator. A real site that changes a lot from the map would make this harder.
 - **"Unmapped" is not person recognition** — anything not in the layout (a person, debris, a new pallet) triggers the safety zones the same way.
 - **LiDAR self-occlusion mask** — two 9° bands where the robot's own tracks block the LiDAR are ignored. A very narrow obstacle that sits *only* inside those bands could go unseen; in that case the controller reports no data and stops rather than driving on.
@@ -532,6 +553,7 @@ tools/eval_navigation.py                repeatable navigation evaluation -> CSV,
 tools/build_map.py                      SLAM mapping tour -> maps/construction_site.{yaml,pgm} + quality check
 tools/terrain_test.py                   payload x slope x surface test matrix -> docs/terrain/ (--supervisor: tilt guard)
 tools/relocalization_test.py            lost-robot tests (kidnap, start away) -> docs/localization/relocalization.csv
+tools/low_obstacle_test.py              unmarked low box on the route -> docs/low_obstacles/
 tools/make_terrain_world.py             generates worlds/terrain_test.world
 docs/eval/, docs/localization/,         reference results: navigation evaluation, localisation
   docs/map/, docs/terrain/                comparison, SLAM map, payload & terrain
@@ -552,7 +574,7 @@ src/masonassist_description/
     vfh_plus_core.py                    VFH+ algorithm (ROS-free)
     vfh_plus_node.py                    ROS controller: VFH+, recovery, escape, safety gate
     safety_supervisor_core.py           independent safety rules (ROS-free)
-    drop_guard.py                       drop-off sensor -> ground profile ahead -> too steep? (ROS-free)
+    drop_guard.py                       drop-off sensor -> ground profile ahead -> too steep? low object? (ROS-free)
     safety_supervisor.py                ROS node: /cmd_vel_nav -> checks -> /cmd_vel
     safety_zones.py                     human-aware slow/stop logic (ROS-free)
     site_planner.py                     A* route planner on the known layout + learned obstacles (ROS-free)

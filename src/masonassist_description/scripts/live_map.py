@@ -11,6 +11,11 @@ Only PERSISTENT cells (occupied continuously for PERSIST_S) are handed to the
 planner: workers walk past at ~1.8 m/s and pause ~2 s at lane ends; they are
 handled by VFH+ and the safety gate, not by re-routing around where a person
 happened to be standing.
+
+A second layer holds objects LOWER than the LiDAR (rubble, a dropped
+pallet), seen by the front drop sensor (drop_guard.low_obstacles). It has
+its own log-odds: LiDAR beams pass over such objects, so they must not clear
+it - only the drop sensor's own ground returns do.
 """
 
 import os
@@ -52,6 +57,8 @@ class LiveMap:
     def clear(self):
         self.logodds = np.zeros((self.n, self.n))
         self.occupied_since = np.full((self.n, self.n), np.nan)
+        self.low_logodds = np.zeros((self.n, self.n))
+        self.low_since = np.full((self.n, self.n), np.nan)
 
     def _idx(self, v):
         return np.clip(np.round((v - self.lo) / self.res).astype(int), 0, self.n - 1)
@@ -90,22 +97,37 @@ class LiveMap:
         hits = np.zeros((self.n, self.n), dtype=bool)
         hits[self._idx(hx), self._idx(hy)] = True
         delta[hits] = HIT
+        self._apply(delta, x, y, now, self.logodds, self.occupied_since)
 
+    def update_low(self, pose, objects, ground, now):
+        """The drop sensor's view: objects / ground = base_link (x, y) of
+        returns on low objects / on drivable ground."""
+        x, y, yaw = pose
+        c, s = np.cos(yaw), np.sin(yaw)
+        delta = np.zeros((self.n, self.n))
+        for pts, value in ((ground, MISS), (objects, HIT)):
+            if pts:
+                p = np.asarray(pts, dtype=float)
+                delta[self._idx(x + c * p[:, 0] - s * p[:, 1]), self._idx(y + s * p[:, 0] + c * p[:, 1])] = value
+        self._apply(delta, x, y, now, self.low_logodds, self.low_since)
+
+    def _apply(self, delta, x, y, now, logodds, since):
         # never learn the mapped site or the robot's own surroundings
         xs = self.lo + np.arange(self.n) * self.res
         gx, gy = np.meshgrid(xs, xs, indexing='ij')
         near_robot = np.hypot(gx - x, gy - y) < ROBOT_CLEAR_M
         delta[self.known | near_robot] = 0.0
 
-        self.logodds = np.clip(self.logodds + delta, LO_MIN, LO_MAX)
-        occ = self.logodds > OCCUPIED
-        newly = occ & np.isnan(self.occupied_since)
-        self.occupied_since[newly] = now
-        self.occupied_since[~occ] = np.nan
+        logodds[:] = np.clip(logodds + delta, LO_MIN, LO_MAX)
+        occ = logodds > OCCUPIED
+        newly = occ & np.isnan(since)
+        since[newly] = now
+        since[~occ] = np.nan
 
     def persistent(self, now):
-        since = self.occupied_since
-        return ~np.isnan(since) & (now - np.nan_to_num(since, nan=now) >= PERSIST_S)
+        def held(since):
+            return ~np.isnan(since) & (now - np.nan_to_num(since, nan=now) >= PERSIST_S)
+        return held(self.occupied_since) | held(self.low_since)
 
     def cells(self, now):
         ii, jj = np.nonzero(self.persistent(now))

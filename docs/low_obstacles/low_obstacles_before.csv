@@ -1,0 +1,7 @@
+height_m,goal,box_at,result,reason,time_s,min_gap_m,climbed_m,supervisor,live_map_cells
+0.12,"4.5,0","2.2,0",failed,no progress toward goal after 2 replans,144,0.0,0.0,none,1
+0.12,"-4,1","-2.18,0.27",failed,no progress toward goal after 2 replans,149,0.0,0.0,none,3
+0.12,"3.5,1","2.15,0.37",failed,no progress toward goal after 2 replans,143,0.0,0.0,none,1
+0.2,"4.5,0","2.2,0",failed,no progress toward goal after 2 replans,143,0.0,0.0,none,0
+0.2,"-4,1","-2.18,0.27",failed,no progress toward goal after 2 replans,148,0.0,0.0,none,0
+0.2,"3.5,1","2.15,0.37",failed,no progress toward goal after 2 replans,143,0.0,0.0,none,0
