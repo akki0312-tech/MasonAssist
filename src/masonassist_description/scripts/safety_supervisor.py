@@ -55,6 +55,8 @@ class SafetySupervisor(Node):
         self.create_subscription(LaserScan, '/scan', self._scan_cb, 10)
         self.create_subscription(Imu, '/imu', self._imu_cb, 20)
         self.create_subscription(Odometry, '/robot_pose', self._pose_cb, 20)
+        self.create_subscription(String, '/localization_status',
+                                 lambda m: self.core.on_localization(json.loads(m.data).get('state', 'ok')), 10)
         self.create_subscription(String, '/operator_heartbeat',
                                  lambda _m: self.core.on_heartbeat(time.monotonic()), 10)
         # steady clock: keep publishing even if sim time (/clock) stops

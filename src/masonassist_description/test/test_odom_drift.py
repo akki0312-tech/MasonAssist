@@ -72,3 +72,12 @@ def test_compose_se2_map_odom_base():
     assert compose_se2((0.0, 0.0, 0.0), (3.0, -1.0, 0.4)) == pytest.approx((3.0, -1.0, 0.4))
     x, y, th = compose_se2((0.5, 0.5, math.pi), (0.0, 0.0, math.pi / 2))
     assert (x, y) == pytest.approx((0.5, 0.5)) and th == pytest.approx(-math.pi / 2)
+
+
+def test_a_teleport_is_not_seen_by_odometry():
+    d = OdomDrift(0.0, 0.0, 0.0)
+    _drive(d, [(0.01 * i, 0.0, 0.0) for i in range(101)])          # 1 m of driving
+    before = d.pose
+    assert d.update(7.0, 5.0, 1.0) == before                        # moved 7 m in one step
+    x, y, _ = d.update(7.01, 5.0, 1.0)                              # driving resumes from there:
+    assert math.hypot(x - before[0], y - before[1]) == pytest.approx(0.01, abs=1e-6)   # a 1 cm step

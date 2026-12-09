@@ -59,6 +59,7 @@ CURRENT_HEADING_ERROR = 0.0  # unchanged from v1, see module docstring
 GOAL_TOLERANCE_M = 0.3
 RECOVERY_BLOCKED_S = 3.0   # standard VFH-family recovery: rotate in place
 RECOVERY_TURN_RATE = 0.3   # to re-scan for an opening after being stuck this long
+RELOCALIZE_TURN_RATE = 0.2  # rad/s: turn in place while AMCL re-localises (localization_monitor)
 
 # Stall reporting: a goal that is permanently obstructed (e.g. placed inside
 # solid geometry) correctly never reaches 'reached' - the robot cycles
@@ -215,6 +216,7 @@ class VFHPlusNode(Node):
         self.mission_active = False  # False once goal reached, True while driving
         self.paused = False
         self.estopped = False
+        self.relocalizing = False   # turn in place on request of localization_monitor
         self.status = 'idle'
         self.blocked_since = None  # rclpy Time when BLOCKED state first began, or None
 
@@ -264,6 +266,11 @@ class VFHPlusNode(Node):
         elif cmd == 'estop':
             self.estopped = True
             self._publish_zero()
+        elif cmd == 'relocalize':
+            self.relocalizing = True
+        elif cmd == 'relocalize_stop':
+            self.relocalizing = False
+            self._publish_zero()
         elif cmd == 'clear_estop':
             # Verified directly (Phase 2 baseline check): clearing estopped
             # alone let the next scan tick immediately resume driving
@@ -298,6 +305,15 @@ class VFHPlusNode(Node):
             self.blocked_since = None
             self._publish_zero()
             self._publish_status('estopped')
+            return
+
+        if self.relocalizing:
+            # localisation is lost: turn in place (no translation) so the
+            # LiDAR sweeps the site for AMCL; the pose is not trusted here
+            twist = Twist()
+            twist.angular.z = RELOCALIZE_TURN_RATE
+            self.cmd_vel_pub.publish(twist)
+            self._publish_status('relocalizing')
             return
 
         if self.last_odom_time is None or \

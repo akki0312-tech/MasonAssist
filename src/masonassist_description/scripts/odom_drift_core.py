@@ -22,6 +22,11 @@ LINEAR_SCALE_ERR = 0.03          # +3 % distance
 YAW_SCALE_ERR = 0.06             # +6 % turning
 YAW_BIAS_WALK = 0.01             # rad/m bias random walk, per sqrt(metre)
 SEED = 1
+# A true-pose step bigger than this between two odometry messages (30 Hz) is
+# not driving - it is the simulator moving the robot (a teleport, i.e. a
+# 'kidnapped robot' test). Track encoders would not register it, so neither
+# does /odom: the pose is re-anchored without moving the odometry.
+MAX_STEP_M = 0.5
 
 
 def _wrap(a):
@@ -54,6 +59,8 @@ class OdomDrift:
         dyaw = _wrap(yaw - lyaw)
         ds = math.hypot(dx_b, dy_b)
         self.last_true = (x, y, yaw)
+        if ds > MAX_STEP_M:
+            return self.pose
         if ds == 0.0 and dyaw == 0.0:
             return self.pose
         if ds > 0.0 and self.walk > 0.0:

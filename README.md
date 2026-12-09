@@ -13,11 +13,11 @@ This is a **simulation project**. Nothing here has run on physical hardware.
 | Area | Result | Evidence |
 |---|---|---|
 | Navigation | 11/11 runs complete across fixed jobs, a custom job, a 5-goal tour and an unmapped box dropped on the route; repeatable to about 1 s and 2 cm | [Navigation evaluation](#navigation-evaluation) |
-| Localisation | odometry drifts like real track odometry (up to 4 m); with a SLAM map and AMCL, 6/6 jobs complete with 2–4 cm mean / 9 cm max pose error. Without localisation, 0/6 | [Localisation](#localisation-slam-map--amcl-vs-drifting-odometry) |
+| Localisation | odometry drifts like real track odometry (up to 4 m); with a SLAM map and AMCL, 6/6 jobs complete with 2–4 cm mean / 9 cm max pose error. Without localisation, 0/6. A lost robot is noticed and re-localises: moved mid-job 3/3 (detected in 2.2–2.4 s), started away from the dock 5/5 | [Localisation](#localisation-slam-map--amcl-vs-drifting-odometry) |
 | Safety | an independent supervisor has the final say on every command. Every check was triggered live; a frozen navigation node, LiDAR relay, mission server or supervisor each stops the robot. An IMU tilt guard stops a loaded robot climbing or standing on slopes beyond its limit | [Safety supervisor](#safety-supervisor), [verification log](docs/VERIFICATION.md#safety), [tilt guard](docs/terrain/supervisor_guard.md) |
 | Payload & terrain | 0–25 kg: no effect on slopes up to 30° concrete / 20° gravel and clay. 50 kg tips on 30–35°. The tilt guard catches being on such a slope; **no-go zones** marked on the site stop the loaded robot 0.18 m before the crest, so it no longer tips | [Payload & terrain](#payload--terrain-simulation) |
 | Hardware-ready | robot and site described in two config files; the robot plans on its SLAM map (7/7 runs, same as the authored layout) | [Planning on the SLAM map](#planning-on-the-slam-map), [Running on a real robot](#running-on-a-real-robot) |
-| Tests | 246 unit tests; reproducible evaluation tools for navigation, mapping and terrain | [Tests](#tests) |
+| Tests | 254 unit tests; reproducible evaluation tools for navigation, mapping and terrain | [Tests](#tests) |
 
 Every result comes from tools in this repository and can be re-run (`tools/`). The raw data is in `docs/`.
 
@@ -28,7 +28,7 @@ Every result comes from tools in this repository and can be re-run (`tools/`). T
 - **Transport missions** — multi-leg jobs such as *brick pickup → building door → dock*, with load/unload stops and payload tracking. A **custom job** takes any pick-up and drop-off: a station or a point clicked on the map.
 - **Job queue + history** — queue several deliveries and the robot runs them back to back. A failed or cancelled job pauses the queue until the operator resumes it.
 - **Route planning** — A\* on the site's SLAM map (plus keep-outs for what the LiDAR can't map) plans corner-safe waypoints for every leg and every map click. The simulation's authored layout is an alternative (`--site=layout`).
-- **Localisation** — odometry drifts the way real track odometry does (slip on distance and turning). The robot localises with AMCL against a map of the site built with SLAM (slam_toolbox), so it stays within a few centimetres of its true position.
+- **Localisation** — odometry drifts the way real track odometry does (slip on distance and turning). The robot localises with AMCL against a map of the site built with SLAM (slam_toolbox), so it stays within a few centimetres of its true position. A monitor checks the LiDAR against the map and notices when the robot is lost; the robot then stops driving and turns in place until the monitor and AMCL find its pose again.
 - **Live obstacle map** — obstacles the LiDAR sees that aren't in the site layout (debris, a new pallet) and that stay put for 4 s are learned into an occupancy grid. The robot reroutes around them immediately, and they clear again once the LiDAR sees through the empty space.
 - **Local obstacle avoidance** — a VFH+ (Vector Field Histogram Plus) controller drives between waypoints using live 360° LiDAR.
 - **Human-aware safety** — LiDAR returns that *aren't* part of the known site layout are treated as possible people or debris. The robot slows to 40 % within 2 m and stops within 1 m in its path, then resumes 1 s after the path clears.
@@ -81,6 +81,7 @@ The defaults are drifting odometry with AMCL localisation on the saved map, and 
 ./start_demo.sh --odometry=perfect --localization=none   # robot uses the simulator's true pose
 ./start_demo.sh --localization=none                      # drifting odometry, no localisation (it gets lost)
 ./start_demo.sh --site=layout                            # plan on the authored obstacle list instead of the SLAM map
+./start_demo.sh --start=-5.5,-1,0                        # spawn away from the dock; localisation is not told
 ```
 
 `start_demo.sh` refuses to start if a stack is already running, to avoid two controllers fighting over `/cmd_vel`. After startup it waits 5 s, then checks that every component is still running and that odometry, LiDAR, IMU, supervisor and navigation status are all flowing. If anything is missing, it names it, stops the partly started stack and exits with an error. Logs go to `/tmp/masonassist_demo/`.
@@ -294,6 +295,29 @@ python3 tools/eval_navigation.py ... --odometry drift --localization none     # 
 python3 tools/build_map.py                                                    # rebuild the map
 ```
 
+### Lost robot: detection and relocalisation
+
+AMCL can lock onto a wrong pose and stay confident about it: after the robot was lifted and moved, its own position estimate still said ±0.08 m. `localization_monitor` checks independently. It projects the LiDAR returns from the believed pose and scores the fraction that land on something in the map. In normal missions, with workers walking past, the score never fell below 0.78 (median 0.99). With a wrong pose it was 0.12–0.20.
+- **Lost:** a score below 0.6 for 2 s, or AMCL's position std above 1 m.
+- **Response:** the mission pauses and the robot turns in place; the safety supervisor allows rotation only (`localization_lost`), and no obstacles are learned from the wrong pose. The monitor searches the whole map for where the current scan fits best. If one place clearly wins, it sets AMCL's pose there; if two places look alike, it searches again with the next view. AMCL's own global particle scatter is the fallback.
+- **Gives up:** if it hasn't re-localised within 90 s, it stops turning and stays paused for the operator.
+- **Recovered:** a score of 0.85 or more for 2 s, with a std below 0.3 m. The mission server then clears the live map and re-plans the current leg from the new pose.
+- The dashboard shows the state and the scan fit, with a banner while the robot is lost.
+
+`tools/relocalization_test.py`. Data: [`docs/localization/relocalization.csv`](docs/localization/relocalization.csv).
+
+| Test | Result | Detected | Re-localised | Pose error after | Driven while lost |
+|---|---|---|---|---|---|
+| Kidnap: teleported 2.9–7.7 m during a bricks job | **3/3** jobs completed | 2.2–2.4 s | 3.0–7.8 s | 0.013–0.018 m | 0.04–0.11 m |
+| Started away from the dock (`--start`) | **5/5** localised, then drove to the dock | during startup | 2.4–8.0 s | 0.032–0.071 m | — |
+
+A robot started away from the dock is found while the stack is still starting up, so for those runs the time comes from the monitor's own log.
+
+```bash
+python3 tools/relocalization_test.py                         # 3 kidnaps + 5 start-away runs
+python3 tools/relocalization_test.py --kidnaps 1 --starts 0  # one kidnap
+```
+
 ### Payload & terrain (simulation)
 
 `tools/terrain_test.py` loads the robot with 0 / 15 / 25 / 50 kg and drives it on a test world of ramps.
@@ -433,13 +457,14 @@ source /opt/ros/jazzy/setup.bash && source install/setup.bash
 python3 -m pytest src/masonassist_description/test/
 ```
 
-246 tests covering:
+254 tests covering:
 - the VFH+ core and node, and LiDAR self-occlusion handling;
 - safety zones and the safety supervisor, including the tilt guard and no-go zones;
 - the A\* planner, the live obstacle map, the mission sequencer and the job queue;
 - the robot and site config files, and the SLAM-map site model (keep-outs, cleanup, every leg routable on the map);
 - world-vs-obstacle-registry consistency;
-- drifting odometry and pose composition;
+- drifting odometry and pose composition (including a teleport that odometry must not see);
+- the localisation monitor, and the supervisor allowing rotation only while lost;
 - the evaluation metrics, the payload model and the terrain world;
 - controller selection.
 
@@ -451,7 +476,7 @@ python3 -m pytest src/masonassist_description/test/
 - **Slopes must be marked** — the IMU tilt guard only reacts once the robot is on a slope, and the 2D LiDAR doesn't see slopes (it sees ramps as walls). Crest roll-over is prevented only where a steep slope is marked as a no-go zone in `site.yaml`; an unmarked steep descent is still dangerous with a heavy load. In simulation, Gazebo's IMU orientation is exact.
 - **Odometry drift is modelled, not physical** — `odom_drift` adds track-odometry-style errors to the simulator's true motion. A real robot's drift will have its own character, and AMCL's noise parameters may need retuning.
 - **Keep-outs are hand-made** — planning uses the SLAM map, but a 2D LiDAR can't map objects lower than its scan plane, so those are keep-out boxes in `config/site.yaml`. Here they come from the simulation's knowledge of the world; on a real site an operator draws them. Anything new and low that nobody drew is invisible to the robot. There is no Nav2. The live map only learns objects that stay put for 4 s.
-- **Start pose is known** — AMCL starts at the dock. There is no global relocalisation if the robot is started elsewhere.
+- **Relocalisation needs a distinctive view** — AMCL starts at the dock; a lost robot (moved mid-job, or started elsewhere) is found by matching its scan against the map, which worked in 8/8 test runs. Where two places look alike, the monitor keeps turning and searching, and gives up after 90 s for the operator. A real site that changes a lot from the map would make this harder.
 - **"Unmapped" is not person recognition** — anything not in the layout (a person, debris, a new pallet) triggers the safety zones the same way.
 - **LiDAR self-occlusion mask** — two 9° bands where the robot's own tracks block the LiDAR are ignored. A very narrow obstacle that sits *only* inside those bands could go unseen; in that case the controller reports no data and stops rather than driving on.
 - **The emergency stop is software** — the supervisor sends zero velocity, but on a real robot the e-stop must also cut motor power in hardware. If the supervisor itself hangs, the track controllers' 0.5 s command timeout stops the robot (measured: stopped in 0.62 s, moved 0.12 m). A real robot needs the same timeout in its motor controllers.
@@ -469,6 +494,7 @@ start_demo.sh / stop_demo.sh            one-command demo start/stop
 tools/eval_navigation.py                repeatable navigation evaluation -> CSV, summary, path plot
 tools/build_map.py                      SLAM mapping tour -> maps/construction_site.{yaml,pgm} + quality check
 tools/terrain_test.py                   payload x slope x surface test matrix -> docs/terrain/ (--supervisor: tilt guard)
+tools/relocalization_test.py            lost-robot tests (kidnap, start away) -> docs/localization/relocalization.csv
 tools/make_terrain_world.py             generates worlds/terrain_test.world
 docs/eval/, docs/localization/,         reference results: navigation evaluation, localisation
   docs/map/, docs/terrain/                comparison, SLAM map, payload & terrain
@@ -500,6 +526,8 @@ src/masonassist_description/
     worker_mover.py                     moves the construction workers; site obstacle registry
     odom_drift_core.py / odom_drift.py  drifting track odometry from the true pose (ROS-free core + node)
     map_pose_publisher.py               /robot_pose = map->odom (AMCL) + /odom
+    localization_monitor_core.py / localization_monitor.py
+                                        lost-robot detection (scan vs map) + global relocalisation (ROS-free core + node)
     robot_config.py                     loads config/robot.yaml (ROS-free)
     site_model.py                       site obstacles from the SLAM map + keep-outs, or the authored layout (ROS-free)
     site_config.py                      site config path + no-go zones (ROS-free, light)

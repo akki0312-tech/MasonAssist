@@ -63,6 +63,7 @@ class MissionServerNode(Node):
             'goal': None,            # {x,y} or None - last goal this server sent
             'safety': None,          # {zone,nearest_m,unmapped} from vfh_plus_node, or None
             'supervisor': None,      # {reason,clamped,front_clear_m} from safety_supervisor
+            'localization_health': None,   # {state,score,std_xy,...} from localization_monitor
             'truth': None,           # {x,y,yaw} simulator ground truth (display/evaluation only)
             'localization': None,    # {odometry, localization} modes the stack was started with
         }
@@ -80,6 +81,8 @@ class MissionServerNode(Node):
         self.create_subscription(Twist, '/cmd_vel', self._cmd_vel_cb, 10)
         self.create_subscription(Twist, '/cmd_vel_nav', self._cmd_vel_nav_cb, 10)
         self.create_subscription(String, '/supervisor_status', self._supervisor_cb, 10)
+        self.create_subscription(String, '/localization_status', self._localization_cb, 10)
+        self.replan_pending = False
         # simulator only: the true pose, to show how far the estimate is off
         self.create_subscription(Odometry, '/ground_truth/odom', self._truth_cb, 10)
         self.state['localization'] = {
@@ -139,6 +142,22 @@ class MissionServerNode(Node):
         with self.lock:
             self.state['truth'] = {'x': p.x, 'y': p.y, 'yaw': _yaw_of(msg.pose.pose.orientation)}
 
+    def _localization_cb(self, msg: String) -> None:
+        try:
+            health = json.loads(msg.data)
+        except json.JSONDecodeError:
+            return
+        with self.lock:
+            prev = (self.state['localization_health'] or {}).get('state')
+            self.state['localization_health'] = health
+            if prev in ('lost', 'relocalizing') and health['state'] not in ('lost', 'relocalizing'):
+                # the pose was wrong: routes and learned obstacles built from it are too
+                self.replan_pending = True
+                self.live_map.clear()
+
+    def _localized(self) -> bool:
+        return (self.state['localization_health'] or {}).get('state') not in ('lost', 'relocalizing')
+
     def _supervisor_cb(self, msg: String) -> None:
         try:
             supervisor = json.loads(msg.data)
@@ -173,6 +192,10 @@ class MissionServerNode(Node):
                 odom_xy = (odom['x'], odom['y']) if odom else None
                 was_active = self.mission.active
                 goal = self.mission.update(now, odom_xy, self.state['mission_status'])
+                if self.replan_pending and odom_xy and self.mission.active:
+                    goal = self.mission.replan_from(odom_xy, now) or goal
+                    self.get_logger().info('re-localised: re-planned the current leg from the new pose')
+                self.replan_pending = False
                 just_failed = was_active and self.mission.phase == 'failed'
             self._record_finished_job(now)
             next_goal = self._start_next_job(now)
@@ -192,6 +215,8 @@ class MissionServerNode(Node):
         persistent learned obstacles to the planner."""
         with self.lock:
             odom, scan = self.state['odom'], self.last_scan_raw
+            if not self._localized():
+                return          # a wrong pose would turn real walls into 'learned obstacles'
         if odom is None or scan is None:
             return
         now = self._now()

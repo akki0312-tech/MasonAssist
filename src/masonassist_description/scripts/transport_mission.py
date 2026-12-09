@@ -31,7 +31,7 @@ DWELL_S = 3.0                # simulated load/unload time (wall clock)
 PROGRESS_EPS_M = 0.3
 NO_PROGRESS_S = 45.0
 MAX_REPLANS = 2
-HOLD_STATUSES = ('paused', 'estopped', 'yielding')   # robot deliberately not moving
+HOLD_STATUSES = ('paused', 'estopped', 'yielding', 'relocalizing')   # robot deliberately not moving
 
 # Live-map rerouting: if the remaining route crosses an obstacle learned from
 # LiDAR (live_map.py via SitePlanner.set_dynamic), replan around it at once
@@ -288,6 +288,14 @@ class TransportMission:
             return None
         self.phase = 'traveling'
         self._plan_leg(odom_xy, now)
+        return self.current_goal()
+
+    def replan_from(self, xy, now):
+        """Re-plan the current leg from xy (e.g. after the robot re-localised:
+        the old route was planned from a wrong pose). Returns the new goal."""
+        if self.phase != 'traveling':
+            return None
+        self._plan_leg(xy, now)
         return self.current_goal()
 
     def abort(self, reason, now):

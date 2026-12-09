@@ -109,6 +109,7 @@
         <div class="kv"><span class="k">Heading (deg)</span><span class="v" id="yaw">-</span></div>
       </div>
       <div class="kv"><span class="k">Localisation</span><span class="v" id="loc">-</span></div>
+      <div class="queue-banner" id="locBanner" style="display:none"></div>
       <div class="hint">The faint grey triangle on the map is the simulator's true pose.</div>
     </div>
 
@@ -686,7 +687,17 @@ async function poll() {
     if (L) {
       const mode = {none: 'none (pose = odometry)', slam: 'SLAM (building a map)', amcl: 'AMCL on the saved map'}[L.localization] || L.localization;
       const err = (T && O) ? `, error vs simulator truth ${Math.hypot(T.x - O.x, T.y - O.y).toFixed(2)} m` : '';
-      document.getElementById('loc').textContent = `${mode}; odometry: ${L.odometry}${err}`;
+      const H = latestState.localization_health;
+      const health = H ? ` · ${H.state.toUpperCase()}${H.score !== null ? ` (scan fit ${(100 * H.score).toFixed(0)}%)` : ''}` : '';
+      const locEl = document.getElementById('loc');
+      locEl.textContent = `${mode}; odometry: ${L.odometry}${err}${health}`;
+      const lost = H && (H.state === 'lost' || H.state === 'relocalizing');
+      locEl.style.color = lost ? '#ff6b6b' : '';
+      const banner = document.getElementById('locBanner');
+      banner.style.display = lost ? 'block' : 'none';
+      banner.textContent = !lost ? '' : (H.state === 'relocalizing'
+        ? `Robot lost - turning in place to re-localise (${H.relocalizing_s} s)`
+        : 'Robot lost - could not re-localise; move it to a known spot or restart');
     }
     document.getElementById('odomvel').textContent = latestState.odom_twist
       ? `v=${fmt(latestState.odom_twist.lin_x)} w=${fmt(latestState.odom_twist.ang_z)}` : '-';

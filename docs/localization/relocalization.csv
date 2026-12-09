@@ -1,0 +1,9 @@
+test,case,where,result,reason,kidnap_jump_m,detect_s,relocalize_s,err_after_m,moved_while_lost_m,final_err_m,dock_dist_m
+kidnap,1,"-5.5,-1",complete,,2.93,2.2,3.8,0.016,0.092,0.066,
+kidnap,2,"4.5,-1.5",complete,,7.68,2.2,7.8,0.018,0.109,0.034,
+kidnap,3,"-3.7,4.5",complete,,7.38,2.4,3.0,0.013,0.042,0.054,
+start_away,1,"-5.5,-1",complete,,,,5.4,0.032,,0.006,0.248
+start_away,2,"4.5,-1.5",complete,,,,2.6,0.071,,0.069,0.318
+start_away,3,"-3.7,4.5",complete,,,,2.6,0.071,,0.001,0.256
+start_away,4,"2,0.4",complete,,,,8.0,0.058,,0.054,0.293
+start_away,5,"-6.5,0.5",complete,,,,2.4,0.059,,0.01,0.253

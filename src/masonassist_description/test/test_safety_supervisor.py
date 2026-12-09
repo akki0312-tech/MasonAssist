@@ -353,3 +353,14 @@ def test_zone_payload_filtering():
     zones = {'a': {'box': ZONE['steep_descent'], 'max_payload_kg': 25.0, 'reason': ''}}
     assert zones_blocking(zones, 0.0) == {} and zones_blocking(zones, 25.0) == {}
     assert zones_blocking(zones, 50.0) == {'a': ZONE['steep_descent']}
+
+
+def test_lost_localisation_allows_rotation_only():
+    s = _healthy()
+    s.on_localization('relocalizing')
+    assert s.output(0.1) == (0.0, 0.1, 'localization_lost', False)
+    s.on_nav_cmd(0.0, 0.2, 0.0)                     # turning in place to relocalise: allowed
+    assert s.output(0.1) == (0.0, 0.2, 'ok', False)
+    s.on_localization('ok')
+    s.on_nav_cmd(0.2, 0.1, 0.0)
+    assert s.output(0.1)[2] == 'ok'

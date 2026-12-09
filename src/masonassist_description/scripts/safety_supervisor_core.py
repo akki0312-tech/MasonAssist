@@ -92,6 +92,7 @@ class SafetySupervisorCore:
         self.pose = None             # (x, y, yaw) in the map frame
         self.pose_t = None
         self.zone_hit = None         # name of the zone motion was blocked by
+        self.localization = 'ok'     # from localization_monitor; lost -> rotation only
         self.use_imu = use_imu
         self.tilt_limit = tilt_limit(payload_kg)
         self.tilt = 0.0              # degrees, from the IMU
@@ -160,6 +161,9 @@ class SafetySupervisorCore:
                     if _inside(wx, wy, box):
                         return name
         return None
+
+    def on_localization(self, state):
+        self.localization = state
 
     def on_heartbeat(self, now):
         self.link_t = now
@@ -234,6 +238,8 @@ class SafetySupervisorCore:
         if (lin > 0 and self.front_clear < GUARD_MARGIN_M) or \
                 (lin < 0 and self.rear_clear < GUARD_MARGIN_M):
             return 0.0, ang, 'collision_guard', clamped
+        if self.localization in ('lost', 'relocalizing') and lin != 0.0:
+            return 0.0, ang, 'localization_lost', clamped
         if self.zones and lin != 0.0 and not inside:
             self.zone_hit = self._zone_ahead(1 if lin > 0 else -1)
             if self.zone_hit:

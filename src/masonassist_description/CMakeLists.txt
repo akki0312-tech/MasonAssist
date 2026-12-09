@@ -45,6 +45,7 @@ install(
     scripts/safety_supervisor.py
     scripts/odom_drift.py
     scripts/map_pose_publisher.py
+    scripts/localization_monitor.py
   DESTINATION lib/${PROJECT_NAME}
 )
 
@@ -61,6 +62,7 @@ install(
     scripts/safety_zones.py
     scripts/site_model.py
     scripts/site_config.py
+    scripts/localization_monitor_core.py
     scripts/worker_mover.py
   DESTINATION lib/${PROJECT_NAME}
 )

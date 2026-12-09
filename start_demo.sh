@@ -15,18 +15,20 @@
 #                               from the authored layout (config/site.yaml)
 #   --no-workers                don't start the moving workers (used for mapping)
 #   --payload=KG                a loaded pallet of KG kg fixed on the deck (default 0)
+#   --start=X,Y,YAW             spawn the robot there instead of the dock; localisation
+#                               is not told - it has to find the robot itself
 # Each component runs in its own process group so stop_demo.sh can kill the
 # whole tree. Logs: /tmp/masonassist_demo/*.log
 set -u
 WS="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 RUN_DIR=/tmp/masonassist_demo
-PATTERN='gz sim|vfh_plus_node\.py|safety_supervisor\.py|odom_drift\.py|map_pose_publisher\.py|async_slam_toolbox_node|nav2_map_server/map_server|nav2_amcl/amcl|nav2_lifecycle_manager/lifecycle_manager|tf2_ros/static_transform_publisher|mission_server\.py|worker_mover\.py|scan_frame_fix\.py|odom_to_tf_broadcaster\.py|robot_state_publisher|joint_state_publisher|ros_gz_bridge/parameter_bridge|ros2 launch masonassist_description'
+PATTERN='gz sim|vfh_plus_node\.py|safety_supervisor\.py|odom_drift\.py|map_pose_publisher\.py|localization_monitor\.py|async_slam_toolbox_node|nav2_map_server/map_server|nav2_amcl/amcl|nav2_lifecycle_manager/lifecycle_manager|tf2_ros/static_transform_publisher|mission_server\.py|worker_mover\.py|scan_frame_fix\.py|odom_to_tf_broadcaster\.py|robot_state_publisher|joint_state_publisher|ros_gz_bridge/parameter_bridge|ros2 launch masonassist_description'
 
 running() {
     ps -eo pid=,args= | grep -E "$PATTERN" | grep -v -E "grep|stop_demo|start_demo"
 }
 
-RESTART=false; HEADLESS=false; ODOMETRY=drift; LOCALIZATION=amcl; WORKERS=true; PAYLOAD=0; SITE=map
+RESTART=false; HEADLESS=false; ODOMETRY=drift; LOCALIZATION=amcl; WORKERS=true; PAYLOAD=0; SITE=map; START=0,0,0
 for arg in "$@"; do
     case "$arg" in
         --restart) RESTART=true ;;
@@ -35,6 +37,8 @@ for arg in "$@"; do
         --localization=none|--localization=slam|--localization=amcl) LOCALIZATION=${arg#*=} ;;
         --no-workers) WORKERS=false ;;
         --site=layout|--site=map) SITE=${arg#*=} ;;
+        --start=*) START=${arg#*=}
+                   [[ $START =~ ^-?[0-9.]+,-?[0-9.]+,-?[0-9.]+$ ]] || { echo "bad --start: $START (x,y,yaw)"; exit 2; } ;;
         --payload=*) PAYLOAD=${arg#*=}
                      [[ $PAYLOAD =~ ^[0-9]+([.][0-9]+)?$ ]] || { echo "bad --payload: $PAYLOAD"; exit 2; } ;;
         *) echo "unknown option: $arg"; exit 2 ;;
@@ -78,7 +82,8 @@ fail() {  # a half-started stack is worse than none: stop it all
 echo "[1/3] Gazebo + robot + VFH+ navigation..."
 launch sim ros2 launch masonassist_description gazebo.launch.py \
     world_file:=construction_site.world enable_vfh_plus:=true headless:=$HEADLESS \
-    odometry:=$ODOMETRY localization:=$LOCALIZATION payload_kg:=$PAYLOAD site:=$SITE
+    odometry:=$ODOMETRY localization:=$LOCALIZATION payload_kg:=$PAYLOAD site:=$SITE \
+    x:=${START%%,*} y:=$(echo $START | cut -d, -f2) yaw:=${START##*,}
 for i in $(seq 1 90); do
     grep -q "Entity creation successful" "$RUN_DIR/sim.log" 2>/dev/null && break
     sleep 1
@@ -136,6 +141,7 @@ slam_toolbox:async_slam_toolbox_node" ;;
     amcl) COMPONENTS="$COMPONENTS
 map_server:nav2_map_server/map_server
 amcl:nav2_amcl/amcl
+localization_monitor:localization_monitor\.py
 lifecycle_manager:__node:=lifecycle_manager_localization" ;;
 esac
 MISSING=""

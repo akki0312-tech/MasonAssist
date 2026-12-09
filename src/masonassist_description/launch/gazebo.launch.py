@@ -345,6 +345,12 @@ def generate_launch_description():
         parameters=[{'use_sim_time': True, 'autostart': True, 'node_names': ['map_server', 'amcl']}],
         condition=IfCondition(EqualsSubstitution(LaunchConfiguration('localization'), 'amcl')),
     )
+    # notices a lost robot (scan vs map) and recovers by global relocalisation
+    localization_monitor_node = Node(
+        package='masonassist_description', executable='localization_monitor.py',
+        name='localization_monitor', output='screen',
+        condition=IfCondition(EqualsSubstitution(LaunchConfiguration('localization'), 'amcl')),
+    )
     map_pose_node = Node(
         package='masonassist_description', executable='map_pose_publisher.py',
         name='map_pose_publisher', output='screen', parameters=[{'use_sim_time': True}],
@@ -501,5 +507,6 @@ def generate_launch_description():
         amcl_node,
         localization_lifecycle,
         map_pose_node,
+        localization_monitor_node,
         spawn_robot_node,
     ])
