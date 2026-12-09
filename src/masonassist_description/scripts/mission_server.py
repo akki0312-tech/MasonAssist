@@ -76,7 +76,21 @@ class MissionServerNode(Node):
         self.cmd_pub = self.create_publisher(String, '/mission_cmd', 10)
         # operator link: safety_supervisor stops the robot if this goes quiet
         self.heartbeat_pub = self.create_publisher(String, '/operator_heartbeat', 10)
-        self.create_timer(0.5, lambda: self.heartbeat_pub.publish(String(data='mission_server')))
+        self.create_timer(0.5, lambda: self.startup_cancel is None and
+                          self.heartbeat_pub.publish(String(data='mission_server')))
+        # After a restart vfh_plus_node may still hold a goal from a trip this
+        # process knows nothing about. Cancel it, and only then start the
+        # heartbeat - until then the supervisor keeps the robot stopped
+        # (operator link lost). Wait for vfh_plus_node and the supervisor to be
+        # connected, or a message sent before discovery is lost.
+        started = time.monotonic()
+
+        def _startup_cancel():
+            if self.cmd_pub.get_subscription_count() >= 2 or time.monotonic() - started > 5.0:
+                self.cmd_pub.publish(String(data='cancel'))
+                self.startup_cancel.cancel()
+                self.startup_cancel = None
+        self.startup_cancel = self.create_timer(0.2, _startup_cancel)
 
         # robot pose in the site/map frame (/robot_pose from map_pose_publisher)
         self.create_subscription(Odometry, self.declare_parameter('pose_topic', '/odom').value,
@@ -103,7 +117,11 @@ class MissionServerNode(Node):
 
         self.supervisor_t = -math.inf
         self.mission = None  # TransportMission or None
-        self.queue = JobQueue()
+        # queue + history survive a restart ('' = in memory only)
+        queue_file = os.path.expanduser(self.declare_parameter('queue_file', '~/.ros/masonassist/queue.json').value)
+        self.queue = JobQueue(path=queue_file or None, clock=self._now)
+        if queue_file:
+            self.get_logger().info(f'job queue {queue_file}: {self.queue.restore_note}')
         self.job_mission = None  # the TransportMission running queue.current, if any
         # routes avoid the no-go zones (config/site.yaml) that apply to the load
         self.payload_kg = float(self.declare_parameter('payload_kg', 0.0).value)

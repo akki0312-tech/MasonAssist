@@ -163,7 +163,7 @@
         <button class="btn-queue" onclick="queueAction({action: 'clear'})">Clear queue</button>
       </div>
       <button class="btn-queue" onclick="sendCmd('clear_map')">Clear learned obstacles</button>
-      <div class="hint">Jobs run back to back. A failed or cancelled job pauses the queue until you resume it. Queue and history reset when the mission server restarts.</div>
+      <div class="hint">Jobs run back to back. A failed or cancelled job pauses the queue until you resume it. Queue and history are saved and survive a restart; a job that was running then is marked aborted and the queue pauses.</div>
       <div class="kv"><span class="k">Mission / phase</span><span class="v" id="missionPhase">none</span></div>
       <div class="kv"><span class="k">Payload</span><span class="v" id="missionPayload">-</span></div>
       <div class="kv"><span class="k">Elapsed (s)</span><span class="v" id="missionElapsed">-</span></div>

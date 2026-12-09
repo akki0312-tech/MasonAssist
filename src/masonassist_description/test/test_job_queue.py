@@ -103,3 +103,77 @@ def test_custom_job_keeps_spec_points_and_label():
 def test_custom_without_spec_rejected():
     with pytest.raises(ValueError):
         JobQueue().add('custom', 0.0)
+
+
+class _Clock:
+    def __init__(self, t=100.0):
+        self.t = t
+
+    def __call__(self):
+        return self.t
+
+
+def test_saved_queue_survives_a_restart(tmp_path):
+    from transport_mission import custom_job_spec
+    path, clock, wall = str(tmp_path / 'q.json'), _Clock(), _Clock(1e9)
+    q = JobQueue(path=path, clock=clock, wall=wall)
+    q.add('bricks_to_building', clock.t)
+    _start_next(q, clock.t)
+    clock.t += 20.0
+    q.finish(q.current, 'complete', None, 1, clock.t)
+    spec, points, label = custom_job_spec((4.5, -1.5), 'scaffold')
+    q.add('custom', clock.t, spec=spec, points=points, label=label)
+    q.add('blocks_to_scaffold', clock.t)
+    q.pause()
+
+    clock.t = 5000.0                                     # a new process, a new clock
+    wall.t += 60.0                                       # down for a minute
+    r = JobQueue(path=path, clock=clock, wall=wall)
+    assert r.restore_note == 'restored 2 queued, 1 in history'
+    assert [j.label for j in r.queued] == [label, 'blocks_to_scaffold']
+    assert r.queued[0].points == {'pickup': [4.5, -1.5]}
+    assert [tuple(leg) for leg in r.queued[0].spec['legs']] == [tuple(leg) for leg in spec['legs']]
+    done = r.to_dict(clock.t)['history'][0]
+    assert (done['status'], done['elapsed_s'], done['replans']) == ('complete', 20.0, 1)
+    assert r.to_dict(clock.t)['queued'][0]['wait_s'] == 60.0      # the downtime counts as waiting
+    assert r.paused and r.pause_reason == 'paused by operator'
+    assert r.add('bricks_to_building', clock.t).id == 4
+
+
+def test_job_running_at_restart_is_aborted_and_pauses(tmp_path):
+    path, clock, wall = str(tmp_path / 'q.json'), _Clock(), _Clock(1e9)
+    q = JobQueue(path=path, clock=clock, wall=wall)
+    q.add('bricks_to_building', clock.t)
+    q.add('blocks_to_scaffold', clock.t)
+    _start_next(q, clock.t)
+    clock.t += 30.0
+    wall.t += 30.0
+    q.add('bricks_to_building', clock.t)                 # last save while job #1 runs, 30 s in
+    wall.t += 15.0                                       # the server dies 15 s later
+
+    clock.t = 7.0
+    r = JobQueue(path=path, clock=clock, wall=wall)
+    assert r.current is None and r.next_to_start() is None
+    h = r.to_dict(clock.t)['history'][0]
+    assert (h['id'], h['status'], h['reason'], h['elapsed_s']) == (1, 'aborted', 'mission server restarted', 45.0)
+    assert r.paused and 'mission server restarted' in r.pause_reason
+    assert 'job #1 was running' in r.restore_note
+    assert JobQueue(path=path, clock=clock, wall=wall).history[0].status == 'aborted'    # and that was saved
+
+
+def test_unreadable_saved_queue_starts_empty(tmp_path):
+    path = tmp_path / 'q.json'
+    path.write_text('{not json')
+    q = JobQueue(path=str(path), clock=_Clock())
+    assert q.queued == [] and 'unreadable' in q.restore_note
+    assert (tmp_path / 'q.json.bad').exists()
+    q.add('bricks_to_building', 0.0)                     # still saving to the same file
+    assert JobQueue(path=str(path), clock=_Clock()).queued[0].mission == 'bricks_to_building'
+
+
+def test_no_path_writes_nothing(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    q = JobQueue()
+    q.add('bricks_to_building', 0.0)
+    q.pause()
+    assert list(tmp_path.iterdir()) == [] and q.restore_note is None

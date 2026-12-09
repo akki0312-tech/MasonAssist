@@ -18,7 +18,7 @@ This is a **simulation project**. Nothing here has run on physical hardware.
 | Payload & terrain | 0–25 kg: no effect on slopes up to 30° concrete / 20° gravel and clay. 50 kg tips on 30–35°. The tilt guard catches being on such a slope; **no-go zones** marked on the site stop the loaded robot 0.18 m before the crest, so it no longer tips | [Payload & terrain](#payload--terrain-simulation) |
 | Hardware-ready | robot and site described in two config files; the robot plans on its SLAM map (7/7 runs, same as the authored layout) | [Planning on the SLAM map](#planning-on-the-slam-map), [Running on a real robot](#running-on-a-real-robot) |
 | Battery | jobs start only if the battery is predicted to finish them above a 20 % reserve; otherwise the robot docks and charges to 80 % first. Below 10 % mid-trip it abandons the trip and docks. Both checked live | [Battery & charging](#battery--charging) |
-| Tests | 262 unit tests; reproducible evaluation tools for navigation, mapping and terrain | [Tests](#tests) |
+| Tests | 266 unit tests; reproducible evaluation tools for navigation, mapping and terrain | [Tests](#tests) |
 
 Every result comes from tools in this repository and can be re-run (`tools/`). The raw data is in `docs/`.
 
@@ -27,7 +27,7 @@ Every result comes from tools in this repository and can be re-run (`tools/`). T
 ## What it does
 
 - **Transport missions** — multi-leg jobs such as *brick pickup → building door → dock*, with load/unload stops and payload tracking. A **custom job** takes any pick-up and drop-off: a station or a point clicked on the map.
-- **Job queue + history** — queue several deliveries and the robot runs them back to back. A failed or cancelled job pauses the queue until the operator resumes it.
+- **Job queue + history** — queue several deliveries and the robot runs them back to back. A failed or cancelled job pauses the queue until the operator resumes it. The queue and history are saved (`~/.ros/masonassist/queue.json`) and survive a mission-server restart. A job that was running at the time is not resumed: it is marked aborted, the queue pauses, and the robot stays stopped until the operator resumes.
 - **Route planning** — A\* on the site's SLAM map (plus keep-outs for what the LiDAR can't map) plans corner-safe waypoints for every leg and every map click. The simulation's authored layout is an alternative (`--site=layout`).
 - **Localisation** — odometry drifts the way real track odometry does (slip on distance and turning). The robot localises with AMCL against a map of the site built with SLAM (slam_toolbox), so it stays within a few centimetres of its true position. A monitor checks the LiDAR against the map and notices when the robot is lost; the robot then stops driving and turns in place until the monitor and AMCL find its pose again.
 - **Live obstacle map** — obstacles the LiDAR sees that aren't in the site layout (debris, a new pallet) and that stay put for 4 s are learned into an occupancy grid. The robot reroutes around them immediately, and they clear again once the LiDAR sees through the empty space.
@@ -107,6 +107,8 @@ python3 src/masonassist_description/scripts/worker_mover.py
 source /opt/ros/jazzy/setup.bash
 python3 src/masonassist_description/scripts/mission_server.py \
     --ros-args -p pose_topic:=/robot_pose -p odometry:=drift -p localization:=amcl
+#   the queue is saved to ~/.ros/masonassist/queue.json; -p queue_file:='' keeps it in memory only.
+#   Clear queue on the dashboard empties the waiting jobs; delete the file to also forget the history.
 ```
 </details>
 
@@ -485,10 +487,10 @@ source /opt/ros/jazzy/setup.bash && source install/setup.bash
 python3 -m pytest src/masonassist_description/test/
 ```
 
-262 tests covering:
+266 tests covering:
 - the VFH+ core and node, and LiDAR self-occlusion handling;
 - safety zones and the safety supervisor, including the tilt guard and no-go zones;
-- the A\* planner, the live obstacle map, the mission sequencer and the job queue;
+- the A\* planner, the live obstacle map, the mission sequencer and the job queue (including saving and restoring it);
 - the robot and site config files, and the SLAM-map site model (keep-outs, cleanup, every leg routable on the map);
 - world-vs-obstacle-registry consistency;
 - drifting odometry and pose composition (including a teleport that odometry must not see);
@@ -512,7 +514,6 @@ python3 -m pytest src/masonassist_description/test/
 - **The collision guard is a last resort** — it only checks a straight lane the width of the body in the direction of travel, ignores the two self-occlusion bands, and has a 0.15 m margin sized for 0.25 m/s.
 - **Workers are teleported**, not physics-driven, so they can't be pushed by the robot.
 - **The battery model is assumed** — capacity, draw and charger power are plausible values, not measurements, and turning costs no more than driving straight (skid-steer turning really costs a lot). The job estimate assumes 0.15 m/s average speed. Battery and charging are simulated: the dock has no physical contacts, and nothing stops the robot at 0 % except the 10 % return rule.
-- **Queue and history are in memory**, and reset when the mission server restarts.
 - **Gazebo's 3D window is CPU-heavy** with software rendering; use `--headless` on slow machines.
 
 ---
