@@ -25,7 +25,7 @@ DEFAULTS = {
                 'resume_pct': 80.0, 'dock_radius_m': 0.35},
     'drop_sensor': {'height_m': 0.43, 'rows': 8, 'rows_deg': [-50.0, -15.0], 'cols': 5,
                     'cols_deg': [-20.05, 20.05], 'range_max_m': 2.0, 'ground_tol_m': 0.05,
-                    'min_drop_m': 0.05, 'block_scans': 2, 'clear_scans': 3,
+                    'min_drop_m': 0.05, 'range_err_m': 0.01, 'big_drop_m': 0.12, 'block_scans': 2, 'clear_scans': 3,
                     'x_offset_m': 0.39, 'step_m': 0.06, 'climb_max_deg': 45.0, 'look_m': 0.8,
                     'lidar_match_m': 0.2},
 }

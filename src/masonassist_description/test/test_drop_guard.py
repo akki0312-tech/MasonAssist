@@ -207,3 +207,38 @@ def test_low_object_guard_blocks_in_the_lane_and_latches_until_backed_off():
     assert g.update([]) and g.update([]) and g.update([])         # under the beams now: still blocked
     g.moved(-0.1, 0.0)                                            # backed away
     assert g.update([]) is False
+
+
+# -- range resolution -----------------------------------------------------------
+
+def _quantised(pts, step=0.01, offset=0.0):
+    """The simulated sensor reports ranges in 1 cm steps."""
+    out = []
+    for p in pts:
+        if p is None:
+            out.append(None)
+            continue
+        r = math.sqrt(sum(v * v for v in p))
+        out.append(tuple(v * (round(r / step + offset) * step) / r for v in p))
+    return out
+
+
+def test_range_steps_do_not_make_an_allowed_20deg_descent_too_steep():
+    # recorded live, levelled: going over the crest of a 20 deg slope with
+    # 50 kg; the nearest two beams read 22.3 deg (over the 22 deg limit)
+    rec = [(0.4827, -0.2848, False), (0.6056, -0.335, False), (0.7555, -0.3868, False),
+           (0.9636, -0.4623, False), (1.2715, -0.5748, False)]
+    assert descent_deg(rec) < LIMIT_50KG
+    for c in (0.0, 0.2, 0.4, 0.8):
+        for off in (-0.3, 0.0, 0.3):
+            pts, q = _scan(_crest(c, 20.0))
+            assert max(descent_deg(col) for col in ground_profile(_quantised(pts, offset=off), q)) < LIMIT_50KG
+
+
+def test_range_steps_do_not_hide_edges_or_steep_crests():
+    for drop in (0.15, 0.2, 0.5):                               # edge 0.38 m ahead of the sensor
+        pts, q = _scan(lambda x, d=drop: -HEIGHT_M if x < 0.38 else -HEIGHT_M - d)
+        assert max(descent_deg(col) for col in ground_profile(_quantised(pts), q)) > LIMIT_EMPTY
+    for c in (0.3, 0.6, 0.8):
+        pts, q = _scan(_crest(c, 30.0))
+        assert max(descent_deg(col) for col in ground_profile(_quantised(pts), q)) > LIMIT_50KG

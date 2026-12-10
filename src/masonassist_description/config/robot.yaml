@@ -55,6 +55,8 @@ drop_sensor:               # downward-looking range array at the front (drop_gua
   range_max_m: 2.0         # no return within this = the ground is lower than the beam went
   ground_tol_m: 0.05       # returns higher than the robot's ground + this are obstacles, not ground
   min_drop_m: 0.05         # falls smaller than this are not drops (gravel, small kerbs)
+  range_err_m: 0.01        # worst error between two points (simulated sensor: 1 cm range steps); set to the real sensor's accuracy
+  big_drop_m: 0.12         # falls at least this big are judged as measured (see drop_guard.py)
   block_scans: 2           # consecutive steep scans to block; clear ones to release
   clear_scans: 3
   # low objects (below the 2D LiDAR's 0.27 m): stop before them, teach the live map

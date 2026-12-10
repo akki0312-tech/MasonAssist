@@ -20,7 +20,14 @@ forward distance s vs height z.
   hole or a cliff edge shows up this way.
 - descent = steepest fall between a ground point and a later point of the
   same column (only falls of more than MIN_DROP_M count: gravel and small
-  kerbs are not drops). Only measured ground counts as a starting point: an
+  kerbs are not drops). A small fall between two close points is judged
+  after taking off RANGE_ERR_M: the sensor reports ranges in 1 cm steps,
+  and over the 0.13 m between the nearest beams that read a 20 deg slope
+  as up to 22.3 deg - over the 50 kg limit (22) - and stopped the robot
+  part-way down an allowed 20 deg descent in 5 of 12 live runs. Falls of
+  BIG_DROP_M or more are judged as measured: on a 20 deg slope they span
+  at least 0.33 m, where the error is worth < 2 deg, and taking it off
+  them too would miss a 0.15 m edge and see steep crests 0.12 m later. Only measured ground counts as a starting point: an
   assumed one (the ground under the sensor, or under the tracks' front) was
   wrong whenever the robot's nose overhung a crest, and gave false stops on
   allowed 20 and 30 deg descents.
@@ -42,6 +49,8 @@ HEIGHT_M = CFG['height_m']          # sensor above the ground under it (robot le
 RANGE_MAX_M = CFG['range_max_m']
 GROUND_TOL_M = CFG['ground_tol_m']
 MIN_DROP_M = CFG['min_drop_m']
+RANGE_ERR_M = CFG['range_err_m']    # worst height / distance error between two points (range resolution)
+BIG_DROP_M = CFG['big_drop_m']      # falls this big are far enough apart that RANGE_ERR_M can't matter
 BLOCK_SCANS = CFG['block_scans']
 CLEAR_SCANS = CFG['clear_scans']
 X_OFFSET_M = CFG['x_offset_m']      # sensor ahead of base_link
@@ -114,8 +123,10 @@ def descent_deg(profile):
         if b1:
             continue
         for s2, z2, _ in profile[i + 1:]:
-            if z1 - z2 > MIN_DROP_M and s2 > s1:
-                worst = max(worst, math.degrees(math.atan2(z1 - z2, s2 - s1)))
+            dz = z1 - z2
+            if dz > MIN_DROP_M and s2 > s1:
+                err = 0.0 if dz >= BIG_DROP_M else RANGE_ERR_M
+                worst = max(worst, math.degrees(math.atan2(dz - err, s2 - s1 + err)))
     return worst
 
 
